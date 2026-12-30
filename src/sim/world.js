@@ -21,6 +21,7 @@ export { Agent, Regiment, isActive, S_ALIVE, S_DOWN, S_GETUP, S_DEAD, S_GONE };
 const G = 9.8;
 // running best of scanNearest (nearestInReg / nearestEnemyAnywhere)
 let nBest = null, nD = 0;
+const byScanOrd = (u, v) => u.reg.id - v.reg.id || u.ord - v.ord;
 
 export class World {
   constructor(stage, nav) {
@@ -32,6 +33,7 @@ export class World {
     this.ragList = [];
     this.grid = new SpatialGrid();
     this.qbuf = this.grid.queryItems;
+    this.nearCand = [];
     this.targetPhase = false;
     this.proj = null; this.fx = null;
     this.auto = [true, true];
@@ -240,12 +242,13 @@ export class World {
   // nearest enemy in melee range R; skips opponents already surrounded (cap)
   nearestEnemy(a, R, cap = 99) {
     const n = this.targetPhase ? this.grid.queryEnemies(a.x, a.z, R + 2.5, a.team) : this.query(a.x, a.z, R + 2.5);
-    const A = this.agents, q = this.qbuf;
+    const A = this.agents, q = this.qbuf, g = this.grid;
+    const ax = a.x, az = a.z, ay = a.y;
     let best = null, bs = 1e9;
     for (let k = 0; k < n; k++) {
-      const t = A[q[k]];
-      if (!this.isEnemy(a, t) || !this.sameLevel(a, t)) continue;
-      const dx = t.x - a.x, dz = t.z - a.z, bound = R + t.radius + t.ext + 1e-7;
+      const i = q[k], t = A[i];
+      if (!this.isEnemy(a, t) || Math.abs(g.y[i] - ay) >= 1.7) continue;
+      const dx = g.x[i] - ax, dz = g.z[i] - az, bound = R + g.radius[i] + g.extent[i] + 1e-7;
       if (dx * dx + dz * dz > bound * bound) continue;
       const d = this.distTo(a, t) - t.radius;
       if (d > R) continue;
@@ -260,6 +263,24 @@ export class World {
     // sight: weather factor, cut further if the LOOKER stands in fire smoke
     R *= this.env.vis * (this.fire ? this.fire.smokeMulAt(a.x, a.z) : 1);
     nBest = null; nD = R;
+    // Short sight ranges are cheaper on the grid; long cavalry searches still
+    // scan nearby regiments, which stays cheaper than a 200 m cell walk.
+    if (R <= 70) {
+      const n = this.grid.queryEnemies(a.x, a.z, R, a.team);
+      if (n < this.qbuf.length) {
+        const cand = this.nearCand, A = this.agents, q = this.qbuf;
+        cand.length = 0;
+        for (let k = 0; k < n; k++) {
+          const t = A[q[k]], r = t.reg;
+          if (!r || r.alive === 0) continue;
+          if (Math.hypot(r.cx - a.x, r.cz - a.z) > R + 80) continue;
+          cand.push(t);
+        }
+        cand.sort(byScanOrd);
+        this.scanNearest(a, cand, sameLevel);
+        return nBest;
+      }
+    }
     for (const r of this.regs) {
       if (r.team === a.team || r.alive === 0) continue;
       if (Math.hypot(r.cx - a.x, r.cz - a.z) > R + 80) continue;
@@ -269,9 +290,11 @@ export class World {
   }
   // the enemy of a in agents nearer than nD (strictly) becomes nBest
   scanNearest(a, agents, sameLevel) {
-    for (const t of agents) {
-      if (!this.isEnemy(a, t) || sameLevel && !this.sameLevel(a, t)) continue;
-      const dx = t.x - a.x, dz = t.z - a.z, limit = nD + 1e-7;
+    const ax = a.x, az = a.z, ay = a.y;
+    for (let i = 0; i < agents.length; i++) {
+      const t = agents[i];
+      if (!this.isEnemy(a, t) || sameLevel && Math.abs(t.y - ay) >= 1.7) continue;
+      const dx = t.x - ax, dz = t.z - az, limit = nD + 1e-7;
       if (dx * dx + dz * dz > limit * limit) continue;
       const d = Math.hypot(dx, dz);
       if (d < nD) { nD = d; nBest = t; }

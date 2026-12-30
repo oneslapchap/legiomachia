@@ -58,6 +58,7 @@ export class Builder {
       a.heading = facing + randRange(-0.08, 0.08);
       a.slot = i;
       w.addAgent(a);
+      a.ord = R.agents.length;
       R.agents.push(a);
     }
     R.initial = R.agents.length;

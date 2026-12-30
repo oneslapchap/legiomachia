@@ -47,7 +47,11 @@ export function updateRegiment(w, reg, dt) {
     reg.agents = reg.agents.filter(a => a.state !== S_DEAD && a.state !== S_GONE && !a.riderless);
     let k = 0;
     reg.slotMap = [];
-    for (const a of reg.agents) if (!a.skirmish) { a.slot = k; reg.slotMap[k] = a; k++; }
+    for (let i = 0; i < reg.agents.length; i++) {
+      const a = reg.agents[i];
+      a.ord = i;
+      if (!a.skirmish) { a.slot = k; reg.slotMap[k] = a; k++; }
+    }
   }
   reg.colT -= dt;
   if (reg.colT <= 0) {

@@ -42,7 +42,8 @@ const LIMBS = [[9, 12, 0.1, 'sleeve'], [12, 15, 0.08, 'skin'], [18, 21, 0.1, 'sl
   [27, 30, 0.14, 'skin'], [30, 33, 0.1, 'legs'], [36, 39, 0.14, 'skin'], [39, 42, 0.1, 'legs']];
 const LIMBS_FAR = [[9, 15, 0.1, 'sleeve'], [18, 24, 0.1, 'sleeve'], [27, 33, 0.13, 'legs'], [36, 42, 0.13, 'legs']];
 function limbs(box, j, list, L, fx, fy, fz, rx, ry, rz) {
-  for (const [a, b, w, c] of list) {
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i][0], b = list[i][1], w = list[i][2], c = list[i][3];
     if (a < 27) box.seg(j[a], j[a + 1], j[a + 2], j[b], j[b + 1], j[b + 2], fx, fy, fz, w, w, L[c]);
     else box.seg(j[a], j[a + 1], j[a + 2], j[b], j[b + 1], j[b + 2], rx, ry, rz, w, w, L[c]);
   }
@@ -81,7 +82,7 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
   const detailedHead = (lod === 0 || lod === 1 && L.helm && L.bigCrest && L.crest);
   if (hideHead) { /* POV: the eye sits inside this head */ }
   else if (detailedHead) {
-    const dx = hx - nx, dy = hy - ny, dz = hz - nz, len = Math.hypot(dx, dy, dz) || 1;
+    const dx = hx - nx, dy = hy - ny, dz = hz - nz, len = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
     S.head(headProfileFor(L), hx, hy, hz, dx / len, dy / len, dz / len, rx, ry, rz, L);
   } else box.seg(nx, ny, nz, hx, hy, hz, rx, ry, rz, 0.19, 0.22, L.skin);
   if (lod === 2) {
@@ -132,7 +133,7 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
   // A sheathed sidearm stays visible until drawn; the main missile weapon is
   // represented on the back. Both reuse existing segment pools at close LOD.
   if (lod === 0 && L.sidearmWeapon !== undefined) {
-    const rl = Math.hypot(rx, ry, rz) || 1;
+    const rl = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;
     if (weapon !== L.sidearmWeapon) {
       const ax = px - rx / rl * 0.23, ay = py - ry / rl * 0.23, az = pz - rz / rl * 0.23;
       const len = L.sidearmWeapon === W_DAGGER ? 0.30 : 0.52;
@@ -175,7 +176,7 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
         else {
           // head sticks out sideways from the haft
           let sx = ry * dz - rz * dy, sy = rz * dx - rx * dz, sz = rx * dy - ry * dx;
-          const sl = Math.hypot(sx, sy, sz) || 1; sx /= sl; sy /= sl; sz /= sl;
+          const sl = Math.sqrt(sx * sx + sy * sy + sz * sz) || 1; sx /= sl; sy /= sl; sz /= sl;
           const hx2 = j[wt] - dx * 0.08, hy2 = j[wt + 1] - dy * 0.08, hz2 = j[wt + 2] - dz * 0.08;
           const len = weapon === W_AXE ? (L.weaponVariant === 1 ? 0.30 : L.weaponVariant === 2 ? 0.19 : 0.24) : 0.16;
           (weapon === W_AXE && L.weaponVariant === 2 ? taper : box).seg(hx2 - sx * 0.05, hy2 - sy * 0.05, hz2 - sz * 0.05, hx2 + sx * len, hy2 + sy * len, hz2 + sz * len, dx, dy, dz, weapon === W_AXE ? 0.17 : 0.08, 0.03, weapon === W_AXE ? L.metal : C_IRON);
@@ -201,7 +202,7 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
         box.seg(j[wb], j[wb + 1], j[wb + 2], j[wt], j[wt + 1], j[wt + 2], rx, ry, rz, 0.06, 0.06, L.wood);
         // prod across the front
         let sx = ry * dz - rz * dy, sy = rz * dx - rx * dz, sz = rx * dy - ry * dx;
-        const sl = Math.hypot(sx, sy, sz) || 1; sx /= sl; sy /= sl; sz /= sl;
+        const sl = Math.sqrt(sx * sx + sy * sy + sz * sz) || 1; sx /= sl; sy /= sl; sz /= sl;
         const cx = j[wt] - dx * 0.08, cy = j[wt + 1] - dy * 0.08, cz = j[wt + 2] - dz * 0.08;
         box.seg(cx - sx * 0.35 - dx * 0.08, cy - sy * 0.35 - dy * 0.08, cz - sz * 0.35 - dz * 0.08, cx, cy, cz, dx, dy, dz, 0.03, 0.03, L.wood);
         box.seg(cx, cy, cz, cx + sx * 0.35 - dx * 0.08, cy + sy * 0.35 - dy * 0.08, cz + sz * 0.35 - dz * 0.08, dx, dy, dz, 0.03, 0.03, L.wood);
@@ -553,18 +554,21 @@ export class BodyRenderer {
 
     let vis = 0;
     // men and horses still out in the landing boats are drawn with everyone else
-    const A = world.landing ? world.agents.concat(world.landing.passengers()) : world.agents;
+    const A = world.agents;
+    const extra = world.landing ? world.landing.passengers() : null;
+    const total = A.length + (extra ? extra.length : 0);
     const self = this;
     const vtest = (x, y, z, r) => self.visible(x, y, z, r);
     const frame = this.frame;
-    for (let i = 0; i < A.length; i++) {
-      const a = A[i];
+    for (let i = 0; i < total; i++) {
+      const a = i < A.length ? A[i] : extra[i - A.length];
       if (a.state === S_GONE || a.frozen) continue;
       let x = a.x, z = a.z, y = a.y;
       if (a.rag) { x = a.rag.x[0]; y = a.rag.x[1] - 0.9; z = a.rag.x[2]; }
       const big = a.kind !== K_INF && a.kind !== K_DOG;
       if (!this.visible(x, y + (big ? 2 : 1), z, big ? 5 : 1.4)) continue;
-      const dist = Math.hypot(x - cx, y - cy, z - cz);
+      const ddx = x - cx, ddy = y - cy, ddz = z - cz;
+      const dist = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
       if (dist > 950) continue;
       vis++;
       const lod = dist > 170 ? 2 : dist > 65 ? 1 : 0;

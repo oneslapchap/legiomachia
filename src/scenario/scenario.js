@@ -1,3 +1,5 @@
+import { MassBattle } from '../sim/mass-battle.js';
+import { Objective } from '../sim/objective.js';
 import { Builder, WING } from './scenario-builder.js';
 // Army deployments for each stage.
 import { L } from '../i18n.js';
@@ -9,9 +11,11 @@ import '../sim/defs.js';
 import { fieldArmy, siegeDefence, siegeAttack } from '../eras/deploy.js';
 import { ROSTER0, ROSTER1 } from '../eras/deploy_rome.js';
 
+export const MASS_SIZES = [200000, 500000, 750000, 1000000];
 export const SIZES = { S: 0.4, M: 1, L: 2.2, XL: 5, XXL: 10 };
+for (const total of MASS_SIZES) SIZES[total] = SIZES.XXL;
 
-export function buildScenario(world, stageKind, sizeKey = 'M', seed = 7) {
+export function buildScenario(world, stageKind, sizeKey = 'M', seed = 7, mode = 'annihilate') {
   setSeed(seed);
   world.seed = seed;
   const m = SIZES[sizeKey] || 1;
@@ -45,6 +49,11 @@ export function buildScenario(world, stageKind, sizeKey = 'M', seed = 7) {
     world.fire.incendiaryOnly = true;
   }
   setupDynamics(world);
+  if (MASS_SIZES.includes(Number(sizeKey))) {
+    // Include objective-specific deployments before allocating the exact troop count.
+    world.objective = new Objective(world, mode, b);
+    world.mass = new MassBattle(world, Number(sizeKey));
+  }
   return world;
 }
 

@@ -56,6 +56,9 @@ kbd { font: inherit; font-size: 11px; color: var(--muted); }
 /* a clear native select covers the name (16px keeps iOS from zooming in) */
 #sStageTop { position: absolute; inset: -8px -14px; width: calc(100% + 28px); height: calc(100% + 14px); opacity: 0; font-size: 16px; cursor: pointer; }
 .armies { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.mass .armies > span { display: flex; flex-direction: column; }
+.mass .armies .blue { text-align: right; }
+.mass .armies b { order: 1; font-variant-numeric: tabular-nums; }
 .armies b { font-size: 16px; color: var(--ink); }
 #balance { height: 5px; margin: 2px 0 6px; border-radius: 3px; overflow: hidden; background: var(--blue); }
 #balance i { display: block; height: 100%; background: var(--red); border-right: 2px solid #14110f; transition: width 0.4s; }

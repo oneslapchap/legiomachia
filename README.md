@@ -26,7 +26,7 @@ npm run build      # static build in dist/
 | `era` | era pack id for both armies (below); default `rome` |
 | `era0` / `era1` | per-army pack override (dream matchup) |
 | `scenario` | `nightraid` (Japan pack, siege) |
-| `size` | `S` (~800) `M` (~2,000) `L` (~4,500) `XL` (~10,000) `XXL` (~20,000) |
+| `size` | `S` (~800) `M` (~2,000) `L` (~4,500) `XL` (~10,000) `XXL` (~20,000) `200000` `500000` `750000` `1000000` |
 | `cam` | `cine` (default) `free` `overview` `pov` |
 | `speed` | `0.5` `1` (default) `2` `4` — playback speed |
 | `seed` | number; same stage/size/mode/era/seed reproduces the same battle (determinism, below) |
@@ -162,7 +162,9 @@ Procedural (no assets). `src/music.js` is the engine; `src/tracks.js` holds the 
 
 ## Scale and performance
 
-- Sizes S (~800) to XXL (~20,000). Over 6,000 bodies the simulation steps at 30 Hz.
+- S–XXL scale the deployment. Over 6,000 bodies the simulation steps at 30 Hz.
+- 200,000–1,000,000 deploy both armies in full, including relief troops. Landing forces start ashore.
+- Large presets use formation movement, individual health and kills, and point sprites. They default to Overview and omit ragdolls, engineering and scripted stage events.
 - Three render LODs; distant soldiers re-pose less often; settled corpses move to a static buffer. Adaptive quality steps pixel ratio and pose skip down (Q0→Q3) when FPS sags.
 - Sim cost per step in Node: ~2–4 ms (M), ~15 ms (XL), ~30 ms (XXL, experimental).
 

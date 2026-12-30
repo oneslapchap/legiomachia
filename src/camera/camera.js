@@ -199,7 +199,7 @@ export class CameraRig extends CameraEvents {
       for (const m of preferred.reg.agents) if (isActive(m)) return m;
     }
     const cands = [];
-    for (const a of world.agents) {
+    for (const a of world.viewAgents) {
       if (!isActive(a)) continue;
       let s = 0;
       if (a.climbing) s = 8.5;
@@ -291,7 +291,7 @@ export class CameraRig extends CameraEvents {
   }
   pickInteresting(world) {
     const cands = [];
-    for (const a of world.agents) {
+    for (const a of world.viewAgents) {
       if (!isActive(a)) continue;
       let s = 0;
       const sp = Math.hypot(a.vx, a.vz);
@@ -314,7 +314,7 @@ export class CameraRig extends CameraEvents {
       if (s > 0) cands.push([s + camRand() * 2, a]);
     }
     if (!cands.length) {
-      const al = world.agents.filter(isActive);
+      const al = world.viewAgents.filter(isActive);
       return al.length ? al[Math.floor(camRand() * al.length)] : null;
     }
     cands.sort((x, y) => y[0] - x[0]);
@@ -608,7 +608,7 @@ export class CameraRig extends CameraEvents {
       const g = s.gate;
       // Count active troops pouring through or fighting at the breach; release after ~4 quiet s
       let pouring = 0;
-      for (const ag of world.agents) {
+      for (const ag of world.viewAgents) {
         if (!isActive(ag)) continue;
         if (Math.hypot(ag.x - g.cx, ag.z - g.cz) < 18 && (Math.hypot(ag.vx, ag.vz) > 0.6 || ag.target)) pouring++;
       }

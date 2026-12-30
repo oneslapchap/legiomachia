@@ -3,6 +3,7 @@ import { installPanels } from './ui/panels.js';
 import * as THREE from 'three';
 import { buildTerrain, setStage } from './terrain.js';
 import { SegmentSet, makeShadowPool } from './render/segments.js';
+import { MassArmies } from './render/mass-armies.js';
 import { BodyRenderer } from './render/bodies.js';
 import { StageRenderer } from './render/stageRender.js';
 import { FX } from './render/fx.js';
@@ -12,7 +13,7 @@ import { buildStage, STAGE_NAMES, F_BRIDGE, F_WALL, F_TOWER } from './sim/stage.
 import { Nav } from './sim/nav.js';
 import { Engineering } from './sim/engineering.js';
 import { Command } from './sim/command.js';
-import { buildScenario, SIZES } from './scenario/scenario.js';
+import { buildScenario, SIZES, MASS_SIZES } from './scenario/scenario.js';
 import { CameraRig } from './camera/camera.js';
 import { K_INF, K_ENG, TYPES, WEAPONS, TRAIT_NAMES } from './sim/defs.js';
 import { ERA_LIST, eraById, applyEraTables, composeEra } from './eras/index.js';
@@ -31,11 +32,12 @@ const $ = id => document.getElementById(id);
 // ------------------------------------------------------------------ params
 const params = new URLSearchParams(location.search);
 let sizeKey = params.get('size') || 'M';
-if (!SIZES[sizeKey]) sizeKey = 'M';
+if (!Object.hasOwn(SIZES, sizeKey)) sizeKey = 'M';
 let stageKind = params.get('stage') || 'field';
 // deleted stages fold into their successors (camp -> siege, ford/river -> bridge)
 stageKind = { camp: 'siege', ford: 'bridge', river: 'bridge' }[stageKind] || stageKind;
 if (!STAGE_NAMES[stageKind]) stageKind = 'field';
+for (const total of MASS_SIZES) $('sSize').add(new Option(total.toLocaleString('en-US'), String(total)));
 $('sSize').value = sizeKey;
 $('sStage').value = stageKind;
 const seedVal = Number(params.get('seed')) || 7;
@@ -88,13 +90,16 @@ const stage = buildStage(stageKind, SIZES[sizeKey]);
 setStage(stage);
 const nav = new Nav(stage);
 
-const capK = Math.max(1, SIZES[sizeKey]) * 1.3;
-const dyn = new SegmentSet(scene, { box: Math.round(60000 * capK), taper: Math.round(9000 * capK), cyl: Math.round(12000 * capK) });
-const stat = new SegmentSet(scene, { box: Math.round(50000 * capK), taper: Math.round(7000 * capK), cyl: Math.round(8000 * capK) });
-const shadows = makeShadowPool(scene, Math.round(5000 * capK));
+function makeBodies() {
+  if (world.mass) return new MassArmies(scene, world);
+  const capK = Math.max(1, SIZES[sizeKey]) * 1.3;
+  const dyn = new SegmentSet(scene, { box: Math.round(60000 * capK), taper: Math.round(9000 * capK), cyl: Math.round(12000 * capK) });
+  const stat = new SegmentSet(scene, { box: Math.round(50000 * capK), taper: Math.round(7000 * capK), cyl: Math.round(8000 * capK) });
+  const shadows = makeShadowPool(scene, Math.round(5000 * capK));
+  return new BodyRenderer(dyn, stat, shadows);
+}
 const fx = new FX(scene);
 fx.setFog(FOG);
-const bodies = new BodyRenderer(dyn, stat, shadows);
 const sound = new Sound();
 
 const world = new World(stage, nav);
@@ -105,7 +110,8 @@ world.engineering = new Engineering(world);
 world.command = new Command(world);
 composeEra(world, packA, packB);
 if (params.get('scenario') === 'nightraid') world.nightRaid = true;
-buildScenario(world, stageKind, sizeKey, seedVal);
+const mode = MODES[params.get('mode')] ? params.get('mode') : 'annihilate';
+buildScenario(world, stageKind, sizeKey, seedVal, mode);
 // era reskins that the deploy itself does not set (japan's castle sets its own)
 let archPack = packA;
 if (!stage.reskin && world.eraPacks) {
@@ -121,11 +127,12 @@ if (!stage.reskin && world.eraPacks) {
 stage.arch = (stage.reskin && RESKIN_ARCH[stage.reskin]) || archPack.arch || 'rome';
 if (world.factionNames) { $('fn0').textContent = world.factionNames[0]; $('fn1').textContent = world.factionNames[1]; }
 world.command.setup();
-world.objective = new Objective(world, MODES[params.get('mode')] ? params.get('mode') : 'annihilate', world.builder);
+world.objective ??= new Objective(world, mode, world.builder);
 // built after the scenario: era deployments may reskin the stage (castle, tenshu, ...)
 // (they draw on the seeded PRNG for scatter: put its state back, so the look never moves the battle)
 const simSeed = getSeed();
 const terrain = buildTerrain(scene, stage);
+const bodies = makeBodies();
 const stageR = new StageRenderer(scene, stage);
 setSeed(simSeed);
 $('sMode').value = world.objective.mode;
@@ -156,7 +163,7 @@ rig.bindWorld(world);
 // before the battle the camera always looks down on the whole field; the chosen mode
 // (cinematic by default, ?cam=free or follow) takes over when the battle starts
 // ('follow' is not selectable: the rig keeps it for T-key soldier tracking)
-let battleCam = ['free', 'cine', 'overview', 'pov'].includes(params.get('cam')) ? params.get('cam') : 'cine';
+let battleCam = ['free', 'cine', 'overview', 'pov'].includes(params.get('cam')) ? params.get('cam') : world.mass ? 'overview' : 'cine';
 $('sCam').value = battleCam;
 rig.setMode('overview', world);
 // the overview sits far back: push the haze away with it so the field stays clear
@@ -284,7 +291,8 @@ function buildShareURL() {
   u.searchParams.set('weather', $('sWeather').value);
   u.searchParams.set('mode', $('sMode').value);
   u.searchParams.set('seed', $('sSeed').value || '7');
-  u.searchParams.set('cam', $('sCam').value);
+  const switchingScale = MASS_SIZES.includes(Number($('sSize').value)) !== !!world.mass;
+  if (!switchingScale || u.searchParams.has('cam')) u.searchParams.set('cam', $('sCam').value);
   u.searchParams.set('diff', diffVal);
   u.searchParams.set('era', $('sEra').value);
   if ($('sEra0').value !== $('sEra').value || $('sEra1').value !== $('sEra').value) { u.searchParams.set('era0', $('sEra0').value); u.searchParams.set('era1', $('sEra1').value); }
@@ -324,7 +332,8 @@ $('bCopy').onclick = async () => {
   $('bCopy').textContent = L('コピー済み', 'Copied');
   setTimeout(() => { $('bCopy').textContent = L('この戦いのURLをコピー', 'Copy link to this battle'); }, 2000);
 };
-const panels = installPanels($);
+const panels = installPanels($, !world.mass);
+if (world.mass) $('hud').classList.add('mass');
 $('app').addEventListener('pointerdown', () => panels.clear());
 $('bDeselect').onclick = () => { selectRegs([]); soldier = null; renderSoldier(); };
 // small screens show only the soldier's name until it is pressed; the card then covers the orders
@@ -463,7 +472,7 @@ function toScreen(x, y, z) {
 }
 function pickAgent(sx, sy, radiusPx, team) {
   let best = null, bd = radiusPx;
-  for (const a of world.agents) {
+  for (const a of world.viewAgents) {
     if (!isActive(a)) continue;
     if (team !== null && a.team !== team) continue;
     const s = toScreen(a.x, a.y + (a.kind === K_INF ? 1 : 1.8), a.z);
@@ -520,7 +529,7 @@ window.addEventListener('mouseup', e => {
       const x0 = Math.min(dragStart.x, e.clientX), x1 = Math.max(dragStart.x, e.clientX);
       const y0 = Math.min(dragStart.y, e.clientY), y1 = Math.max(dragStart.y, e.clientY);
       const regs = new Set();
-      for (const a of world.agents) {
+      for (const a of world.viewAgents) {
         if (!isActive(a) || a.team !== 0) continue;
         const s = toScreen(a.x, a.y + 1, a.z);
         if (s && s[0] >= x0 && s[0] <= x1 && s[1] >= y0 && s[1] <= y1) regs.add(a.reg);
@@ -645,7 +654,7 @@ function updateSelPanel() {
   }
   const mine = regs.some(r => r.team === 0);
   p.querySelectorAll('.orders button').forEach(b => { b.disabled = !mine; });
-  $('engOrders').hidden = !regs.some(r => r.team === 0 && (r.type === 'engineer' || r.type === 'ram'));
+  $('engOrders').hidden = !!world.mass || !regs.some(r => r.team === 0 && (r.type === 'engineer' || r.type === 'ram'));
   engAuto();
 }
 
@@ -768,7 +777,8 @@ function frame(now) {
   }
   weather.fogScaleTarget = overviewFog();
   camera.updateMatrixWorld();
-  bodies.emit(world, camera, selection, stageR, rig.povAgent);
+  if (world.mass) bodies.emit(world, camera, selection, renderer.domElement.height);
+  else bodies.emit(world, camera, selection, stageR, rig.povAgent);
   fx.uScale.value = window.innerHeight * renderer.getPixelRatio() / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
   fx.flush();
   renderer.render(scene, camera);
@@ -795,7 +805,8 @@ function frame(now) {
   if (uiT <= 0) {
     uiT = 0.3;
     const c = world.counts();
-    $('c0').textContent = c[0]; $('c1').textContent = c[1];
+    $('c0').textContent = world.mass ? c[0].toLocaleString('en-US') : c[0];
+    $('c1').textContent = world.mass ? c[1].toLocaleString('en-US') : c[1];
     $('balance').firstChild.style.width = 100 * c[0] / Math.max(1, c[0] + c[1]) + '%';
     if (selection.size) updateSelPanel();
     renderTree(); renderSoldier();

@@ -3,7 +3,7 @@ import { isActive } from '../sim/world.js';
 // the box round every man still on the field, as a target and distance for the overview
 export function frameAll(world) {
   let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
-  for (const a of world.agents) {
+  for (const a of world.viewAgents) {
     if (!isActive(a)) continue;
     if (a.x < x0) x0 = a.x; if (a.x > x1) x1 = a.x;
     if (a.z < z0) z0 = a.z; if (a.z > z1) z1 = a.z;
@@ -23,9 +23,15 @@ export function frameAll(world) {
 export function nextStop(rig, world, jump, camRand, camRange) {
   const f = rig.frameAll(world);
   if (!f) return;
+  if (world.mass) {
+    rig.tour = { ...f, spin: 0 };
+    rig.tourT = 3;
+    if (jump) { rig.target.set(f.x, 0, f.z); rig.dist = f.dist; }
+    return;
+  }
   const dist = Math.max(90, f.dist / 3), cell = dist * 0.8;
   const bins = new Map();
-  for (const a of world.agents) {
+  for (const a of world.viewAgents) {
     if (!isActive(a)) continue;
     const k = Math.floor(a.x / cell) * 4096 + Math.floor(a.z / cell);
     let c = bins.get(k);

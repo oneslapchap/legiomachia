@@ -57,6 +57,7 @@ export class World {
     // (smoke sight is positional now: FireSystem.smokeMulAt, queried per agent)
     this.shake = 0;           // earthquake camera shake (render-only, decays in Dynamics)
   }
+  get viewAgents() { return this.mass ? this.mass.samples : this.agents; }
   elapsed() { return this.time - (this.battleT0 || 0); }
   on(fn) { this.listeners.push(fn); }
   emit(type, data) { for (const f of this.listeners) f(type, data); }
@@ -153,13 +154,14 @@ export class World {
   update(dt) {
     this.time += dt; this.stepN++;
     this.pathBudget = 3;
-    this.buildGrid();
+    if (!this.mass) this.buildGrid();
     if (this.pending.length) {
       for (let i = this.pending.length - 1; i >= 0; i--) {
         const p = this.pending[i];
         if (this.time >= p.t) { this.pending.splice(i, 1); this.applyOrder(p.reg, p.kind, p.args); }
       }
     }
+    if (this.mass) return this.mass.update(this, dt);
     if (this.command) this.command.update(dt);
     if (this.objective) this.objective.update(dt);
     this.stageEvents.update(dt);

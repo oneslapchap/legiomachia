@@ -160,7 +160,7 @@ export class Sound {
     // ambient bed follows how much fighting / galloping is near the camera
     let fight = 0, gallop = 0;
     const cx = camera.position.x, cz = camera.position.z;
-    const A = world.agents;
+    const A = world.viewAgents;
     for (let i = 0; i < A.length; i += 3) {
       const a = A[i];
       if (a.state !== 0) continue;

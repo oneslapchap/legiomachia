@@ -4,7 +4,7 @@
 // usage: node tools/balance.mjs [stages] [seeds] [size] [secs] [mode]
 //   stages  comma list of stage ids, or 'all' (default: all 19 stages)
 //   seeds   comma list of seeds           (default: 7)
-//   size    S | M | L | XL | XXL          (default: S)
+//   size    S | M | L | XL | XXL | 200000 | 500000 | 750000 | 1000000 (default: S)
 //   secs    max simulated seconds per run (default: 420)
 //   mode    annihilate | capture | reinforce | escort
 //           (default: annihilate; modes that are not valid for a stage fall
@@ -56,10 +56,10 @@ function runOne(stageKind, seed) {
   w.proj = new Projectiles();
   w.engineering = new Engineering(w);
   w.command = new Command(w);
-  buildScenario(w, stageKind, sizeKey, seed);
+  buildScenario(w, stageKind, sizeKey, seed, mode);
   w.command.setup();
   // Objective falls back to annihilate for modes not valid on this stage.
-  w.objective = new Objective(w, mode, w.builder);
+  w.objective ??= new Objective(w, mode, w.builder);
   const totalAgents = w.agents.length;
   for (let i = 0; i < 60; i++) w.update(1 / 60); // deploy warm-up, as in bench.mjs
   w.start();

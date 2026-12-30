@@ -71,7 +71,7 @@ export class CameraEvents {
       for (const m of ev.reg.agents) if (isActive(m)) return m;
     }
     let best = null, bd = 35;
-    for (const a of world.agents) {
+    for (const a of world.viewAgents) {
       if (!isActive(a)) continue;
       const d = Math.hypot(a.x - ev.x, a.z - ev.z);
       if (d < bd) { bd = d; best = a; }

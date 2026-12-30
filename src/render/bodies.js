@@ -36,17 +36,42 @@ function emitFlag(S, tx, ty, tz, px, py, pz, colr, size, phase) {
 }
 
 // ---------------------------------------------------------------- human
-// limb segments [joint offset a, joint offset b, width, look colour]: arms
-// (offsets < 27) are squared to the body's forward axis, legs to its right axis
-const LIMBS = [[9, 12, 0.1, 'sleeve'], [12, 15, 0.08, 'skin'], [18, 21, 0.1, 'sleeve'], [21, 24, 0.08, 'skin'],
-  [27, 30, 0.14, 'skin'], [30, 33, 0.1, 'legs'], [36, 39, 0.14, 'skin'], [39, 42, 0.1, 'legs']];
-const LIMBS_FAR = [[9, 15, 0.1, 'sleeve'], [18, 24, 0.1, 'sleeve'], [27, 33, 0.13, 'legs'], [36, 42, 0.13, 'legs']];
-function limbs(box, j, list, L, fx, fy, fz, rx, ry, rz) {
-  for (const [a, b, w, c] of list) {
-    if (a < 27) box.seg(j[a], j[a + 1], j[a + 2], j[b], j[b + 1], j[b + 2], fx, fy, fz, w, w, L[c]);
-    else box.seg(j[a], j[a + 1], j[a + 2], j[b], j[b + 1], j[b + 2], rx, ry, rz, w, w, L[c]);
+const EMBLEM_HW = [0.13, 0.05, 0.26];
+const EMBLEM_VT = [0.3, 0.44, 0.13];
+
+// Ultra-far silhouette (>300 m, where a soldier is 2–6 px tall): skips skeleton
+// posing and emits 3–5 yaw-aligned segments directly from (x, y, z, heading).
+function emitHumanDistant(S, a, ay) {
+  const L = a.look, s = a.st.scale;
+  const h = a.heading;
+  let fx, fz;
+  if (h === a._hh) { fx = a._sh; fz = a._ch; }
+  else { a._hh = h; fx = a._sh = Math.sin(h); fz = a._ch = Math.cos(h); }
+  const rx = -fz, rz = fx;
+  const x = a.x, z = a.z;
+  const box = S.box, taper = S.taper;
+  // Legs + tunic base, armored torso, helmeted/bare head.
+  box.segUp(x, ay + 0.05, z, 0.85 * s, rx, rz, fx, fz, 0.34, 0.22, L.tunic);
+  taper.segUp(x, ay + 0.82 * s, z, 0.62 * s, rx, rz, fx, fz, 0.44, 0.26, L.armor);
+  box.segUp(x, ay + 1.44 * s, z, 0.30 * s, rx, rz, fx, fz, 0.22, 0.24, L.helm ? L.helmCol : L.skin);
+  if (a.shield !== SH_NONE) {
+    const sh = a.shield === SH_SMALL ? 0.56 : a.shield === SH_ROUND ? 0.78 : 0.96;
+    const sw = a.shield === SH_SMALL ? 0.56 : 0.66;
+    box.segUp(x - rx * 0.22 + fx * 0.24, ay + 0.68 * s, z - rz * 0.22 + fz * 0.24, sh, rx, rz, fx, fz, sw, 0.08, L.shield);
+  }
+  const w = a.weapon;
+  if (!a.st.hideW && (w === W_PIKE || w === W_SPEAR || w === W_BANNER)) {
+    const len = w === W_PIKE ? 4.4 : w === W_BANNER ? 3.4 : 2.6;
+    const wx = x + rx * 0.24, wz = z + rz * 0.24;
+    if (a.st.combat > 0.5 || a.st.run > 0.5) {
+      box.seg(wx - fx * len * 0.25, ay + 1.0 * s, wz - fz * len * 0.25, wx + fx * len * 0.75, ay + 1.2 * s, wz + fz * len * 0.75, rx, 0, rz, 0.05, 0.05, L.wood);
+    } else {
+      box.segUp(wx, ay + 0.2, wz, len, rx, rz, fx, fz, 0.05, 0.05, L.wood);
+    }
+    if (w === W_BANNER && L.flag) emitFlag(S, wx, ay + 0.2 + len - 0.1, wz, 0, 1, 0, L.flag, 1, x);
   }
 }
+
 export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extra, hideHead = false) {
   const box = S.box, taper = S.taper, cyl = S.cyl;
   const px = j[0], py = j[1], pz = j[2];
@@ -54,12 +79,12 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
   const hx = j[6], hy = j[7], hz = j[8];
   const rx = j[18] - j[9], ry = j[19] - j[10], rz = j[20] - j[11];
   let ux = nx - px, uy = ny - py, uz = nz - pz;
-  const ul = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
-  ux /= ul; uy /= ul; uz /= ul;
+  const invUl = 1 / (Math.sqrt(ux * ux + uy * uy + uz * uz) || 1);
+  ux *= invUl; uy *= invUl; uz *= invUl;
   // body forward = up x right (right is RSHO - LSHO)
   let fx = uy * rz - uz * ry, fy = uz * rx - ux * rz, fz = ux * ry - uy * rx;
-  const fl = Math.sqrt(fx * fx + fy * fy + fz * fz) || 1;
-  fx /= fl; fy /= fl; fz /= fl;
+  const invFl = 1 / (Math.sqrt(fx * fx + fy * fy + fz * fz) || 1);
+  fx *= invFl; fy *= invFl; fz *= invFl;
 
   taper.seg(px, py, pz, nx, ny, nz, rx, ry, rz, 0.42 * (L.belly || 1) * (L.armorKind >= 2 ? 1.09 : 1), 0.25 * (L.shoulder || 1), L.armor);
   if (lod === 0 && L.armorKind) {
@@ -79,41 +104,52 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
     }
   }
   const detailedHead = (lod === 0 || lod === 1 && L.helm && L.bigCrest && L.crest);
-  if (hideHead) { /* POV: the eye sits inside this head */ }
-  else if (detailedHead) {
-    const dx = hx - nx, dy = hy - ny, dz = hz - nz, len = Math.hypot(dx, dy, dz) || 1;
-    S.head(headProfileFor(L), hx, hy, hz, dx / len, dy / len, dz / len, rx, ry, rz, L);
-  } else box.seg(nx, ny, nz, hx, hy, hz, rx, ry, rz, 0.19, 0.22, L.skin);
+  let hdx = 0, hdy = 1, hdz = 0;
+  if (!hideHead) {
+    hdx = hx - nx; hdy = hy - ny; hdz = hz - nz;
+    const invHl = 1 / (Math.sqrt(hdx * hdx + hdy * hdy + hdz * hdz) || 1);
+    hdx *= invHl; hdy *= invHl; hdz *= invHl;
+    if (detailedHead) {
+      S.head(headProfileFor(L), hx, hy, hz, hdx, hdy, hdz, rx, ry, rz, L);
+    } else {
+      box.seg(nx, ny, nz, hx, hy, hz, rx, ry, rz, 0.19, 0.22, L.skin);
+      if (lod > 0 && L.helm) S.crown(L.helmProfile || 'bowl', hx, hy, hz, hdx, hdy, hdz, rx, ry, rz, L);
+    }
+    if (lod === 0) {
+      // hair where no helm covers it, eyepatch
+      if (L.helm === 0 && L.hair) {
+        const nape = L.hair === 2 ? .14 : .07, crown = L.hair === 3 ? .075 : .045;
+        taper.seg(hx - hdx * nape - fx * .035, hy - hdy * nape - fy * .035, hz - hdz * nape - fz * .035,
+          hx + hdx * crown, hy + hdy * crown, hz + hdz * crown, rx, ry, rz, .218, .24, L.hairCol);
+      }
+      if (L.eyepatch) box.seg(hx - rx * 0.1 + fx * 0.1, hy - ry * 0.1 + fy * 0.1, hz - rz * 0.1 + fz * 0.1, hx + rx * 0.1 + fx * 0.1, hy + ry * 0.1 + fy * 0.1, hz + rz * 0.1 + fz * 0.1, hdx, hdy, hdz, 0.055, 0.03, C_DARK);
+    }
+  }
+  const cSleeve = L.sleeve, cSkin = L.skin, cLegs = L.legs;
   if (lod === 2) {
-    limbs(box, j, LIMBS_FAR, L, fx, fy, fz, rx, ry, rz);
+    box.seg(j[9], j[10], j[11], j[15], j[16], j[17], fx, fy, fz, 0.1, 0.1, cSleeve);
+    box.seg(j[18], j[19], j[20], j[24], j[25], j[26], fx, fy, fz, 0.1, 0.1, cSleeve);
+    box.seg(j[27], j[28], j[29], j[33], j[34], j[35], rx, ry, rz, 0.13, 0.13, cLegs);
+    box.seg(j[36], j[37], j[38], j[42], j[43], j[44], rx, ry, rz, 0.13, 0.13, cLegs);
     taper.seg(px, py + 0.06, pz, px, py - 0.3, pz, rx, ry, rz, 0.4, 0.3, L.tunic);
   } else {
     taper.seg(px + ux * 0.06, py + uy * 0.06, pz + uz * 0.06, px - ux * 0.3, py - uy * 0.3, pz - uz * 0.3, rx, ry, rz, 0.4, 0.3, L.tunic);
     // hips: block across the hip joints, belt at the waist
     {
       let hx2 = j[36] - j[27], hy2 = j[37] - j[28], hz2 = j[38] - j[29];
-      const hl2 = Math.sqrt(hx2 * hx2 + hy2 * hy2 + hz2 * hz2) || 1;
-      hx2 /= hl2; hy2 /= hl2; hz2 /= hl2;
-      const e = 0.07;
-      box.seg(j[27] - hx2 * e, j[28] - hy2 * e, j[29] - hz2 * e, j[36] + hx2 * e, j[37] + hy2 * e, j[38] + hz2 * e, ux, uy, uz, 0.2, 0.23, L.hips || L.legs);
+      const invH2 = 0.07 / (Math.sqrt(hx2 * hx2 + hy2 * hy2 + hz2 * hz2) || 1);
+      hx2 *= invH2; hy2 *= invH2; hz2 *= invH2;
+      box.seg(j[27] - hx2, j[28] - hy2, j[29] - hz2, j[36] + hx2, j[37] + hy2, j[38] + hz2, ux, uy, uz, 0.2, 0.23, L.hips || cLegs);
       if (lod === 0) box.seg(px - rx * 0.6, py + uy * 0.04, pz - rz * 0.6, px + rx * 0.6, py + uy * 0.04, pz + rz * 0.6, ux, uy, uz, 0.07, 0.27, L.belt || L.wood);
     }
-    limbs(box, j, LIMBS, L, fx, fy, fz, rx, ry, rz);
-  }
-  if (!hideHead) {
-  let hdx = hx - nx, hdy = hy - ny, hdz = hz - nz;
-  const hl = Math.sqrt(hdx * hdx + hdy * hdy + hdz * hdz) || 1;
-  hdx /= hl; hdy /= hl; hdz /= hl;
-  if (!detailedHead && lod > 0 && L.helm) S.crown(L.helmProfile || 'bowl', hx,hy,hz,hdx,hdy,hdz,rx,ry,rz,L);
-  if (lod === 0) {
-    // hair where no helm covers it, beard, eyepatch
-    if (L.helm === 0 && L.hair) {
-      const nape = L.hair === 2 ? .14 : .07, crown = L.hair === 3 ? .075 : .045;
-      taper.seg(hx - hdx * nape - fx * .035, hy - hdy * nape - fy * .035, hz - hdz * nape - fz * .035,
-        hx + hdx * crown, hy + hdy * crown, hz + hdz * crown, rx, ry, rz, .218, .24, L.hairCol);
-    }
-    if (L.eyepatch) box.seg(hx - rx * 0.1 + fx * 0.1, hy - ry * 0.1 + fy * 0.1, hz - rz * 0.1 + fz * 0.1, hx + rx * 0.1 + fx * 0.1, hy + ry * 0.1 + fy * 0.1, hz + rz * 0.1 + fz * 0.1, hdx, hdy, hdz, 0.055, 0.03, C_DARK);
-  }
+    box.seg(j[9], j[10], j[11], j[12], j[13], j[14], fx, fy, fz, 0.1, 0.1, cSleeve);
+    box.seg(j[12], j[13], j[14], j[15], j[16], j[17], fx, fy, fz, 0.08, 0.08, cSkin);
+    box.seg(j[18], j[19], j[20], j[21], j[22], j[23], fx, fy, fz, 0.1, 0.1, cSleeve);
+    box.seg(j[21], j[22], j[23], j[24], j[25], j[26], fx, fy, fz, 0.08, 0.08, cSkin);
+    box.seg(j[27], j[28], j[29], j[30], j[31], j[32], rx, ry, rz, 0.14, 0.14, cSkin);
+    box.seg(j[30], j[31], j[32], j[33], j[34], j[35], rx, ry, rz, 0.1, 0.1, cLegs);
+    box.seg(j[36], j[37], j[38], j[39], j[40], j[41], rx, ry, rz, 0.14, 0.14, cSkin);
+    box.seg(j[39], j[40], j[41], j[42], j[43], j[44], rx, ry, rz, 0.1, 0.1, cLegs);
   }
   if (L.cape && lod < 2) {
     const ax = nx - fx * 0.13, ay = ny - fy * 0.13, az = nz - fz * 0.13;
@@ -123,18 +159,18 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
   if (lod === 0) {
     let gx = fx, gz = fz, gy = 0;
     const gl = Math.sqrt(gx * gx + gz * gz);
-    if (gl > 0.3) { gx /= gl; gz /= gl; } else { gx = fx; gy = fy; gz = fz; }
-    for (const f of [33, 42]) {
-      const ax = j[f] - gx * 0.04, ay = j[f + 1] - 0.05 - gy * 0.04, az = j[f + 2] - gz * 0.04;
-      box.seg(ax, ay, az, ax + gx * 0.2, ay + gy * 0.2, az + gz * 0.2, rx, ry, rz, 0.09, 0.06, L.legs);
-    }
+    if (gl > 0.3) { const invG = 1 / gl; gx *= invG; gz *= invG; } else { gx = fx; gy = fy; gz = fz; }
+    const ax0 = j[33] - gx * 0.04, ay0 = j[34] - 0.05 - gy * 0.04, az0 = j[35] - gz * 0.04;
+    box.seg(ax0, ay0, az0, ax0 + gx * 0.2, ay0 + gy * 0.2, az0 + gz * 0.2, rx, ry, rz, 0.09, 0.06, cLegs);
+    const ax1 = j[42] - gx * 0.04, ay1 = j[43] - 0.05 - gy * 0.04, az1 = j[44] - gz * 0.04;
+    box.seg(ax1, ay1, az1, ax1 + gx * 0.2, ay1 + gy * 0.2, az1 + gz * 0.2, rx, ry, rz, 0.09, 0.06, cLegs);
   }
   // A sheathed sidearm stays visible until drawn; the main missile weapon is
   // represented on the back. Both reuse existing segment pools at close LOD.
   if (lod === 0 && L.sidearmWeapon !== undefined) {
-    const rl = Math.hypot(rx, ry, rz) || 1;
+    const invRl = 1 / (Math.sqrt(rx * rx + ry * ry + rz * rz) || 1);
     if (weapon !== L.sidearmWeapon) {
-      const ax = px - rx / rl * 0.23, ay = py - ry / rl * 0.23, az = pz - rz / rl * 0.23;
+      const ax = px - rx * invRl * 0.23, ay = py - ry * invRl * 0.23, az = pz - rz * invRl * 0.23;
       const len = L.sidearmWeapon === W_DAGGER ? 0.30 : 0.52;
       box.seg(ax, ay, az, ax - ux * len - fx * 0.12, ay - uy * len - fy * 0.12, az - uz * len - fz * 0.12,
         rx, ry, rz, 0.065, 0.045, L.belt);
@@ -149,34 +185,32 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
   // ---- weapon
   const wb = J.WBASE * 3, wt = J.WTIP * 3;
   if (!hideWeapon) {
-    let dx = j[wt] - j[wb], dy = j[wt + 1] - j[wb + 1], dz = j[wt + 2] - j[wb + 2];
-    const dl = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-    dx /= dl; dy /= dl; dz /= dl;
-    const tip = (k, w, d, c) => {
-      const mx = j[wt] - dx * k, my = j[wt + 1] - dy * k, mz = j[wt + 2] - dz * k;
-      box.seg(mx, my, mz, j[wt], j[wt + 1], j[wt + 2], rx, ry, rz, w, d, c);
-      return [mx, my, mz];
-    };
+    const wbx = j[wb], wby = j[wb + 1], wbz = j[wb + 2];
+    const wtx = j[wt], wty = j[wt + 1], wtz = j[wt + 2];
+    let dx = wtx - wbx, dy = wty - wby, dz = wtz - wbz;
+    const invDl = 1 / (Math.sqrt(dx * dx + dy * dy + dz * dz) || 1);
+    dx *= invDl; dy *= invDl; dz *= invDl;
     switch (weapon) {
       case W_SWORD: case W_DAGGER:
-        box.seg(j[wb], j[wb + 1], j[wb + 2], j[wt], j[wt + 1], j[wt + 2], rx, ry, rz, L.weaponVariant === 1 ? 0.075 : L.weaponVariant === 2 ? 0.035 : 0.05, 0.014, L.metal);
+        box.seg(wbx, wby, wbz, wtx, wty, wtz, rx, ry, rz, L.weaponVariant === 1 ? 0.075 : L.weaponVariant === 2 ? 0.035 : 0.05, 0.014, L.metal);
         break;
       case W_SPEAR: case W_PIKE: case W_JAV: {
         const k = weapon === W_PIKE ? 0.3 : weapon === W_JAV ? 0.18 : 0.24;
-        const m = [j[wt] - dx * k, j[wt + 1] - dy * k, j[wt + 2] - dz * k];
-        box.seg(j[wb], j[wb + 1], j[wb + 2], m[0], m[1], m[2], rx, ry, rz, weapon === W_JAV ? 0.025 : 0.035, weapon === W_JAV ? 0.025 : 0.035, L.wood);
-        if (L.weaponVariant === 1) taper.seg(j[wt], j[wt + 1], j[wt + 2], m[0], m[1], m[2], rx, ry, rz, 0.085, 0.018, L.metal);
-        else tip(k, L.weaponVariant === 2 ? 0.035 : 0.055, 0.016, L.metal);
+        const mx = wtx - dx * k, my = wty - dy * k, mz = wtz - dz * k;
+        const sw = weapon === W_JAV ? 0.025 : 0.035;
+        box.seg(wbx, wby, wbz, mx, my, mz, rx, ry, rz, sw, sw, L.wood);
+        if (L.weaponVariant === 1) taper.seg(wtx, wty, wtz, mx, my, mz, rx, ry, rz, 0.085, 0.018, L.metal);
+        else box.seg(mx, my, mz, wtx, wty, wtz, rx, ry, rz, L.weaponVariant === 2 ? 0.035 : 0.055, 0.016, L.metal);
         break;
       }
       case W_AXE: case W_HAMMER: case W_MACE: {
-        box.seg(j[wb], j[wb + 1], j[wb + 2], j[wt], j[wt + 1], j[wt + 2], rx, ry, rz, 0.04, 0.04, L.wood);
-        if (weapon === W_MACE) (L.weaponVariant === 1 ? box : L.weaponVariant === 2 ? taper : cyl).seg(j[wt] - dx * 0.16, j[wt + 1] - dy * 0.16, j[wt + 2] - dz * 0.16, j[wt] + dx * 0.02, j[wt + 1] + dy * 0.02, j[wt + 2] + dz * 0.02, rx, ry, rz, 0.13, 0.13, C_IRON);
+        box.seg(wbx, wby, wbz, wtx, wty, wtz, rx, ry, rz, 0.04, 0.04, L.wood);
+        if (weapon === W_MACE) (L.weaponVariant === 1 ? box : L.weaponVariant === 2 ? taper : cyl).seg(wtx - dx * 0.16, wty - dy * 0.16, wtz - dz * 0.16, wtx + dx * 0.02, wty + dy * 0.02, wtz + dz * 0.02, rx, ry, rz, 0.13, 0.13, C_IRON);
         else {
           // head sticks out sideways from the haft
           let sx = ry * dz - rz * dy, sy = rz * dx - rx * dz, sz = rx * dy - ry * dx;
-          const sl = Math.hypot(sx, sy, sz) || 1; sx /= sl; sy /= sl; sz /= sl;
-          const hx2 = j[wt] - dx * 0.08, hy2 = j[wt + 1] - dy * 0.08, hz2 = j[wt + 2] - dz * 0.08;
+          const invSl = 1 / (Math.sqrt(sx * sx + sy * sy + sz * sz) || 1); sx *= invSl; sy *= invSl; sz *= invSl;
+          const hx2 = wtx - dx * 0.08, hy2 = wty - dy * 0.08, hz2 = wtz - dz * 0.08;
           const len = weapon === W_AXE ? (L.weaponVariant === 1 ? 0.30 : L.weaponVariant === 2 ? 0.19 : 0.24) : 0.16;
           (weapon === W_AXE && L.weaponVariant === 2 ? taper : box).seg(hx2 - sx * 0.05, hy2 - sy * 0.05, hz2 - sz * 0.05, hx2 + sx * len, hy2 + sy * len, hz2 + sz * len, dx, dy, dz, weapon === W_AXE ? 0.17 : 0.08, 0.03, weapon === W_AXE ? L.metal : C_IRON);
         }
@@ -184,38 +218,39 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
       }
       case W_BOW: {
         const lh = J.LHAND * 3;
-        let bx = j[lh] - j[24], by = j[lh + 1] - j[25], bz = j[lh + 2] - j[26];
+        const bx = j[lh] - j[24], by = j[lh + 1] - j[25], bz = j[lh + 2] - j[26];
         const bl = Math.sqrt(bx * bx + by * by + bz * bz) || 1;
         const k = nocked ? 0.12 / bl : 0;
         const mx = j[lh] + bx * k, my = j[lh + 1] + by * k, mz = j[lh + 2] + bz * k;
-        box.seg(j[wb], j[wb + 1], j[wb + 2], mx, my, mz, rx, ry, rz, 0.03, 0.03, L.wood);
-        box.seg(mx, my, mz, j[wt], j[wt + 1], j[wt + 2], rx, ry, rz, 0.03, 0.03, L.wood);
+        box.seg(wbx, wby, wbz, mx, my, mz, rx, ry, rz, 0.03, 0.03, L.wood);
+        box.seg(mx, my, mz, wtx, wty, wtz, rx, ry, rz, 0.03, 0.03, L.wood);
         if (nocked && lod === 0) {
-          box.seg(j[wb], j[wb + 1], j[wb + 2], j[24], j[25], j[26], rx, ry, rz, 0.01, 0.01, C_STRING);
-          box.seg(j[24], j[25], j[26], j[wt], j[wt + 1], j[wt + 2], rx, ry, rz, 0.01, 0.01, C_STRING);
-          box.seg(j[24], j[25], j[26], j[lh] + bx / bl * 0.2, j[lh + 1] + by / bl * 0.2, j[lh + 2] + bz / bl * 0.2, rx, ry, rz, 0.02, 0.02, C_ARROW);
+          box.seg(wbx, wby, wbz, j[24], j[25], j[26], rx, ry, rz, 0.01, 0.01, C_STRING);
+          box.seg(j[24], j[25], j[26], wtx, wty, wtz, rx, ry, rz, 0.01, 0.01, C_STRING);
+          const k2 = 0.2 / bl;
+          box.seg(j[24], j[25], j[26], j[lh] + bx * k2, j[lh + 1] + by * k2, j[lh + 2] + bz * k2, rx, ry, rz, 0.02, 0.02, C_ARROW);
         }
         break;
       }
       case W_XBOW: {
-        box.seg(j[wb], j[wb + 1], j[wb + 2], j[wt], j[wt + 1], j[wt + 2], rx, ry, rz, 0.06, 0.06, L.wood);
+        box.seg(wbx, wby, wbz, wtx, wty, wtz, rx, ry, rz, 0.06, 0.06, L.wood);
         // prod across the front
         let sx = ry * dz - rz * dy, sy = rz * dx - rx * dz, sz = rx * dy - ry * dx;
-        const sl = Math.hypot(sx, sy, sz) || 1; sx /= sl; sy /= sl; sz /= sl;
-        const cx = j[wt] - dx * 0.08, cy = j[wt + 1] - dy * 0.08, cz = j[wt + 2] - dz * 0.08;
+        const invSl = 1 / (Math.sqrt(sx * sx + sy * sy + sz * sz) || 1); sx *= invSl; sy *= invSl; sz *= invSl;
+        const cx = wtx - dx * 0.08, cy = wty - dy * 0.08, cz = wtz - dz * 0.08;
         box.seg(cx - sx * 0.35 - dx * 0.08, cy - sy * 0.35 - dy * 0.08, cz - sz * 0.35 - dz * 0.08, cx, cy, cz, dx, dy, dz, 0.03, 0.03, L.wood);
         box.seg(cx, cy, cz, cx + sx * 0.35 - dx * 0.08, cy + sy * 0.35 - dy * 0.08, cz + sz * 0.35 - dz * 0.08, dx, dy, dz, 0.03, 0.03, L.wood);
         break;
       }
       case W_SLING: {
-        box.seg(j[wb], j[wb + 1], j[wb + 2], j[wt], j[wt + 1], j[wt + 2], rx, ry, rz, 0.012, 0.012, C_ROPE);
-        cyl.seg(j[wt], j[wt + 1] - 0.03, j[wt + 2], j[wt], j[wt + 1] + 0.03, j[wt + 2], rx, ry, rz, 0.07, 0.07, C_ROPE);
+        box.seg(wbx, wby, wbz, wtx, wty, wtz, rx, ry, rz, 0.012, 0.012, C_ROPE);
+        cyl.seg(wtx, wty - 0.03, wtz, wtx, wty + 0.03, wtz, rx, ry, rz, 0.07, 0.07, C_ROPE);
         break;
       }
       case W_BANNER: {
-        box.seg(j[wb], j[wb + 1], j[wb + 2], j[wt], j[wt + 1], j[wt + 2], rx, ry, rz, 0.04, 0.04, L.wood);
-        cyl.seg(j[wt], j[wt + 1], j[wt + 2], j[wt] + dx * 0.15, j[wt + 1] + dy * 0.15, j[wt + 2] + dz * 0.15, rx, ry, rz, 0.12, 0.12, C_GOLD);
-        if (L.flag) emitFlag(S, j[wt] - dx * 0.1, j[wt + 1] - dy * 0.1, j[wt + 2] - dz * 0.1, dx, dy, dz, L.flag, 1, j[0]);
+        box.seg(wbx, wby, wbz, wtx, wty, wtz, rx, ry, rz, 0.04, 0.04, L.wood);
+        cyl.seg(wtx, wty, wtz, wtx + dx * 0.15, wty + dy * 0.15, wtz + dz * 0.15, rx, ry, rz, 0.12, 0.12, C_GOLD);
+        if (L.flag) emitFlag(S, wtx - dx * 0.1, wty - dy * 0.1, wtz - dz * 0.1, dx, dy, dz, L.flag, 1, j[0]);
         break;
       }
     }
@@ -224,8 +259,8 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
   if (shield !== SH_NONE) {
     const lh = J.LHAND * 3, sn = J.SHN * 3;
     let sx = j[sn] - j[lh], sy = j[sn + 1] - j[lh + 1], sz = j[sn + 2] - j[lh + 2];
-    const sl = Math.sqrt(sx * sx + sy * sy + sz * sz) || 1;
-    sx /= sl; sy /= sl; sz /= sl;
+    const invSl = 1 / (Math.sqrt(sx * sx + sy * sy + sz * sz) || 1);
+    sx *= invSl; sy *= invSl; sz *= invSl;
     const ax = j[lh] + sx * 0.03, ay = j[lh + 1] + sy * 0.03, az = j[lh + 2] + sz * 0.03;
     if (shield === SH_ROUND || shield === SH_SMALL) {
       const dmt = shield === SH_SMALL ? 0.56 : 0.86;
@@ -245,7 +280,7 @@ export function emitHuman(S, j, L, weapon, shield, hideWeapon, nocked, lod, extr
       } else box.seg(ax, ay, az, ax + sx * 0.07, ay + sy * 0.07, az + sz * 0.07, rx, ry, rz, 0.64, 1.05, L.shield);
       // regiment emblem plate: square / vertical bar / horizontal band
       if (lod === 0 && L.emblemCol) {
-        const hw = [0.13, 0.05, 0.26][L.emblemShape] || 0.13, vt = [0.3, 0.44, 0.13][L.emblemShape] || 0.3;
+        const hw = EMBLEM_HW[L.emblemShape] || 0.13, vt = EMBLEM_VT[L.emblemShape] || 0.3;
         const cxp = ax + sx * 0.085, cyp = ay + sy * 0.085, czp = az + sz * 0.085;
         box.seg(cxp - rx * hw, cyp - ry * hw, czp - rz * hw, cxp + rx * hw, cyp + ry * hw, czp + rz * hw, ux, uy, uz, vt, 0.03, L.emblemCol);
       }
@@ -508,7 +543,6 @@ const C_BORE = col(0x14110e), C_SHOT = col(0x9a948a);
 const ENGINE_MODELS = { tower: emitSiegeTower, trebuchet: emitTrebuchet, bombard: emitBombard, hwacha: emitHwacha };
 
 // ---------------------------------------------------------------- world
-const sphere = new THREE.Sphere();
 const tmpJ = new Float32Array(18 * 3);
 const SHADOW = [0, 0, 0];
 const SEL = [0.1, 1.0, 0.25];
@@ -519,149 +553,197 @@ export class BodyRenderer {
     this.S = dynSet; this.static = staticSet; this.shadows = shadows;
     this.frustum = new THREE.Frustum();
     this.m = new THREE.Matrix4();
+    this.planes = new Float64Array(24);
     this.visibleCount = 0;
     this.frame = 0;
+    this._vtest = (x, y, z, r) => this.visible(x, y, z, r);
   }
   visible(x, y, z, r) {
-    sphere.center.set(x, y, z); sphere.radius = r;
-    return this.frustum.intersectsSphere(sphere);
+    const p = this.planes, nr = -r;
+    return p[0] * x + p[1] * y + p[2] * z + p[3] >= nr
+      && p[4] * x + p[5] * y + p[6] * z + p[7] >= nr
+      && p[8] * x + p[9] * y + p[10] * z + p[11] >= nr
+      && p[12] * x + p[13] * y + p[14] * z + p[15] >= nr
+      && p[16] * x + p[17] * y + p[18] * z + p[19] >= nr
+      && p[20] * x + p[21] * y + p[22] * z + p[23] >= nr;
   }
   emit(world, camera, selection, stageR, povAgent = null) {
     T_NOW = world.time;
     this.frame++;
     this.m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.m);
+    const fp = this.frustum.planes, pl = this.planes;
+    for (let i = 0; i < 6; i++) {
+      const q = fp[i], o = i << 2;
+      pl[o] = q.normal.x; pl[o + 1] = q.normal.y; pl[o + 2] = q.normal.z; pl[o + 3] = q.constant;
+    }
+    const p0x = pl[0], p0y = pl[1], p0z = pl[2], p0c = pl[3];
+    const p1x = pl[4], p1y = pl[5], p1z = pl[6], p1c = pl[7];
+    const p2x = pl[8], p2y = pl[9], p2z = pl[10], p2c = pl[11];
+    const p3x = pl[12], p3y = pl[13], p3z = pl[14], p3c = pl[15];
+    const p4x = pl[16], p4y = pl[17], p4z = pl[18], p4c = pl[19];
+    const p5x = pl[20], p5y = pl[21], p5z = pl[22], p5c = pl[23];
     const S = this.S, sh = this.shadows;
     const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
     S.reset(); sh.reset();
 
     const st = this.static;
-    for (const a of world.freezeQueue) {
-      if (st.box.n > st.box.cap - 60 || st.taper.n > st.taper.cap - 10 || st.cyl.n > st.cyl.cap - 10) break;
-      if (a.kind === K_INF) {
-        if (!a.rag) continue;
-        emitHuman(st, a.rag.x, a.look, a.weapon, a.shield, false, false, 1, null);
-        a.frozen = true; a.rag = null;
-      } else {
-        computeMount(a);
-        this.emitMountBody(st, a, 1);
-        a.frozen = true;
-      }
-    }
-    world.freezeQueue.length = 0;
-    st.flush();
-
-    let vis = 0;
-    // men and horses still out in the landing boats are drawn with everyone else
-    const A = world.landing ? world.agents.concat(world.landing.passengers()) : world.agents;
-    const self = this;
-    const vtest = (x, y, z, r) => self.visible(x, y, z, r);
-    const frame = this.frame;
-    for (let i = 0; i < A.length; i++) {
-      const a = A[i];
-      if (a.state === S_GONE || a.frozen) continue;
-      let x = a.x, z = a.z, y = a.y;
-      if (a.rag) { x = a.rag.x[0]; y = a.rag.x[1] - 0.9; z = a.rag.x[2]; }
-      const big = a.kind !== K_INF && a.kind !== K_DOG;
-      if (!this.visible(x, y + (big ? 2 : 1), z, big ? 5 : 1.4)) continue;
-      const dist = Math.hypot(x - cx, y - cy, z - cz);
-      if (dist > 950) continue;
-      vis++;
-      const lod = dist > 170 ? 2 : dist > 65 ? 1 : 0;
-      const selected = selection && selection.has(a.reg);
-      if (a.kind === K_INF) {
-        let j = a.joints;
-        const st2 = a.st;
-        if (a.state === S_ALIVE) {
-          // adaptive quality: poseSkip stretches the pose-recompute interval (set by main.js)
-          const every = (lod === 0 ? 1 : lod === 1 ? 2 : 4) * (this.poseSkip || 1);
-          const ay = a.y + a.yOff; // floor steps are eased out, see World.constrain
-          if (!a.poseValid || (frame + a.id) % every === 0) {
-            const B = setBasisYaw(a.basis, a.x, ay, a.z, a.heading);
-            if (lod === 2) poseHumanFar(j, st2, a.weapon, B);
-            else poseHuman(j, st2, a.weapon, a.shield, SEAT_GROUND, B);
-            a.poseX = a.x; a.poseY = ay; a.poseZ = a.z; a.poseValid = true;
-          } else {
-            // reuse last pose, just translated
-            const dx = a.x - a.poseX, dy = ay - a.poseY, dz = a.z - a.poseZ;
-            if (dx || dy || dz) {
-              for (let k = 0; k < j.length; k += 3) { j[k] += dx; j[k + 1] += dy; j[k + 2] += dz; }
-              a.poseX = a.x; a.poseY = ay; a.poseZ = a.z;
-            }
-          }
-        } else if (a.state === S_GETUP) {
-          poseHuman(tmpJ, st2, a.weapon, a.shield, SEAT_GROUND, setBasisYaw(a.basis, a.x, a.y, a.z, a.heading));
-          const t = Math.min(1, a.getupT / 1.1);
-          const e = t * t * (3 - 2 * t);
-          const f = a.blendFrom;
-          for (let k = 0; k < j.length; k++) j[k] = f[k] + (tmpJ[k] - f[k]) * e;
-          a.poseValid = false;
-        } else if (a.rag) { j = a.rag.x; a.poseValid = false; }
-        const nocked = st2.action === ACT_SHOOT && st2.actionT > 0.1 && st2.actionT < 0.8;
-        // wounded gait + blood/mud grime: limp follows HP, and
-        // armour/tunic darken in two steps as the man is cut up
-        st2.limp = a.state === S_ALIVE ? clamp(1 - a.hp / a.maxHp, 0, 1) ** 1.5 : 0;
-        {
-          const L = a.look, step = a.hp > a.maxHp * 0.66 ? 0 : a.hp > a.maxHp * 0.33 ? 1 : 2;
-          if (L.grime !== step && L.armorBase) {
-            L.grime = step;
-            const ka = [1, 0.78, 0.55][step], kt = [1, 0.88, 0.7][step];
-            L.armor = L.armorBase.map(v => v * ka);
-            L.tunic = L.tunicBase.map(v => v * kt); L.sleeve = L.tunic;
-          }
-        }
-        emitHuman(S, j, a.look, a.weapon, a.shield, weaponHidden(st2, a.weapon), nocked, a.state === S_ALIVE ? lod : Math.min(lod, 1), st2, a === povAgent);
-        // ladders are drawn by the stage renderer, a man's own load here
-        if (a.load && a.state === S_ALIVE) emitLoad(S, a, j, st2.action === ACT_WORK);
-        if (dist < 160) {
-          if (a.state === S_ALIVE || a.state === S_GETUP) {
-            sh.disc(a.x, a.y + 0.03, a.z, selected ? 0.8 : 0.55, selected ? 0.8 : 0.55, 1, 0, selected ? (a.team === 0 ? SEL : SEL_ENEMY) : SHADOW);
-          } else sh.disc(x, world.stage.floorAt(x, z) + 0.03, z, 0.7, 0.7, 1, 0, SHADOW);
-        } else if (selected) sh.disc(a.x, a.y + 0.05, a.z, 1.2, 1.2, 1, 0, a.team === 0 ? SEL : SEL_ENEMY);
-      } else {
-        if (lod === 2 && a.state === S_ALIVE && (frame + a.id) % (2 * (this.poseSkip || 1)) && a.poseValid) {
-          // far animals: reuse last frame's joints (translated)
-          const dx = a.x - a.poseX, dy = a.y - a.poseY, dz = a.z - a.poseZ;
-          if (a.mj) for (let k = 0; k < a.mj.length; k += 3) { a.mj[k] += dx; a.mj[k + 1] += dy; a.mj[k + 2] += dz; }
-          if (a.mj2) for (let k = 0; k < a.mj2.length; k += 3) { a.mj2[k] += dx; a.mj2[k + 1] += dy; a.mj2[k + 2] += dz; }
-          a.basis.ox += dx; a.basis.oy += dy; a.basis.oz += dz;
-          if (a.crew) for (const c of a.crew) if (c.alive) for (let k = 0; k < c.joints.length; k += 3) { c.joints[k] += dx; c.joints[k + 1] += dy; c.joints[k + 2] += dz; }
+    const fq = world.freezeQueue;
+    if (fq.length) {
+      for (let i = 0; i < fq.length; i++) {
+        const a = fq[i];
+        if (st.box.n > st.box.cap - 60 || st.taper.n > st.taper.cap - 10 || st.cyl.n > st.cyl.cap - 10) break;
+        if (a.kind === K_INF) {
+          if (!a.rag) continue;
+          emitHuman(st, a.rag.x, a.look, a.weapon, a.shield, false, false, 1, null);
+          a.frozen = true; a.rag = null;
         } else {
           computeMount(a);
-          if (a.crew) for (let c = 0; c < a.crew.length; c++) if (a.crew[c].alive) computeCrew(a, c);
+          this.emitMountBody(st, a, 1);
+          a.frozen = true;
         }
-        a.poseX = a.x; a.poseY = a.y; a.poseZ = a.z; a.poseValid = true;
-        this.emitMountBody(S, a, lod);
-        if (a.crew) for (let c = 0; c < a.crew.length; c++) {
-          const cr = a.crew[c];
-          if (!cr.alive) continue;
-          const cj = cr.joints;
-          const nocked = cr.st.action === ACT_SHOOT && cr.st.actionT > 0.1 && cr.st.actionT < 0.8;
-          emitHuman(S, cj, cr.look, cr.weapon, cr.shield, cr.hideWeapon, nocked, lod, cr.st, a === povAgent && c === 0);
-          // commanders carry a banner on their back
-          if (a.T.commander && c === 0) {
-            const pb = [cj[0] - a.basis.fx * 0.25, cj[1], cj[2] - a.basis.fz * 0.25];
-            S.box.seg(pb[0], pb[1], pb[2], pb[0], pb[1] + 2.6, pb[2], 1, 0, 0, 0.05, 0.05, cr.look.wood);
-            emitFlag(S, pb[0], pb[1] + 2.55, pb[2], 0, 1, 0, a.T.commander >= 2 ? C_GOLD : TEAM_FLAG[a.team], a.T.commander >= 2 ? 1.1 : 0.8, a.id);
+      }
+      fq.length = 0;
+      st.flush();
+    }
+
+    let vis = 0;
+    const frame = this.frame, poseSkip = this.poseSkip || 1;
+    const hasSel = !!(selection && selection.size);
+    const lists = world.landing ? [world.agents, world.landing.passengers()] : [world.agents];
+    for (let li = 0; li < lists.length; li++) {
+      const A = lists[li];
+      for (let i = 0, len = A.length; i < len; i++) {
+        const a = A[i];
+        if (a.state === S_GONE || a.frozen) continue;
+        let x = a.x, z = a.z, y = a.y;
+        if (a.rag) { x = a.rag.x[0]; y = a.rag.x[1] - 0.9; z = a.rag.x[2]; }
+        const dx = x - cx, dy = y - cy, dz = z - cz;
+        const dist2 = dx * dx + dy * dy + dz * dz;
+        if (dist2 > 902500) continue; // 950^2
+        const big = a.kind !== K_INF && a.kind !== K_DOG;
+        const sy = y + (big ? 2 : 1), nr = big ? -5 : -1.4;
+        if (p0x * x + p0y * sy + p0z * z + p0c < nr
+          || p1x * x + p1y * sy + p1z * z + p1c < nr
+          || p2x * x + p2y * sy + p2z * z + p2c < nr
+          || p3x * x + p3y * sy + p3z * z + p3c < nr
+          || p4x * x + p4y * sy + p4z * z + p4c < nr
+          || p5x * x + p5y * sy + p5z * z + p5c < nr) continue;
+        vis++;
+        const lod = dist2 > 90000 ? 3 : dist2 > 28900 ? 2 : dist2 > 4225 ? 1 : 0; // 300^2, 170^2, 65^2
+        const selected = hasSel && selection.has(a.reg);
+        if (a.kind === K_INF) {
+          if (lod === 3 && a.state === S_ALIVE && a !== povAgent && !a.load) {
+            emitHumanDistant(S, a, a.y + a.yOff);
+            if (selected) sh.disc(a.x, a.y + 0.05, a.z, 1.2, 1.2, 1, 0, a.team === 0 ? SEL : SEL_ENEMY);
+            continue;
           }
-        }
-        if (a.state === S_ALIVE && dist < 200) {
-          const len = a.kind === K_ELE ? 2.8 : a.kind === K_CHR ? 2.9 : a.kind === K_ENG ? 3.2 : a.kind === K_DOG ? 0.5 : 1.5;
-          const wid = a.kind === K_ELE ? 2.2 : a.kind === K_CHR ? 2.0 : a.kind === K_ENG ? 2.2 : a.kind === K_DOG ? 0.3 : 0.8;
-          const s = Math.sin(a.heading), c = Math.cos(a.heading);
-          const k = selected ? 1.25 : 1;
-          sh.disc(a.x, a.y + 0.03, a.z, wid * k, len * k, c, s, selected ? (a.team === 0 ? SEL : SEL_ENEMY) : SHADOW);
+          const hLod = lod > 2 ? 2 : lod;
+          let j = a.joints;
+          const st2 = a.st;
+          if (a.state === S_ALIVE) {
+            // adaptive quality: poseSkip stretches the pose-recompute interval (set by main.js)
+            const every = (hLod === 0 ? 1 : hLod === 1 ? 2 : 4) * poseSkip;
+            const ay = a.y + a.yOff; // floor steps are eased out, see World.constrain
+            if (!a.poseValid || (frame + a.id) % every === 0) {
+              const B = setBasisYaw(a.basis, a.x, ay, a.z, a.heading);
+              if (hLod === 2) poseHumanFar(j, st2, a.weapon, B);
+              else poseHuman(j, st2, a.weapon, a.shield, SEAT_GROUND, B);
+              a.poseX = a.x; a.poseY = ay; a.poseZ = a.z; a.poseValid = true;
+            } else {
+              // reuse last pose, just translated
+              const tx = a.x - a.poseX, ty = ay - a.poseY, tz = a.z - a.poseZ;
+              if (tx || ty || tz) {
+                for (let k = 0; k < 54; k += 3) { j[k] += tx; j[k + 1] += ty; j[k + 2] += tz; }
+                a.poseX = a.x; a.poseY = ay; a.poseZ = a.z;
+              }
+            }
+          } else if (a.state === S_GETUP) {
+            poseHuman(tmpJ, st2, a.weapon, a.shield, SEAT_GROUND, setBasisYaw(a.basis, a.x, a.y, a.z, a.heading));
+            const t = Math.min(1, a.getupT / 1.1);
+            const e = t * t * (3 - 2 * t);
+            const f = a.blendFrom;
+            for (let k = 0; k < 54; k++) j[k] = f[k] + (tmpJ[k] - f[k]) * e;
+            a.poseValid = false;
+          } else if (a.rag) { j = a.rag.x; a.poseValid = false; }
+          const nocked = st2.action === ACT_SHOOT && st2.actionT > 0.1 && st2.actionT < 0.8;
+          // wounded gait + blood/mud grime: limp follows HP, and
+          // armour/tunic darken in two steps as the man is cut up
+          if (a.state === S_ALIVE && a.hp < a.maxHp) {
+            const w = clamp(1 - a.hp / a.maxHp, 0, 1);
+            st2.limp = w * Math.sqrt(w);
+          } else st2.limp = 0;
+          const L = a.look;
+          const step = a.hp > a.maxHp * 0.66 ? 0 : a.hp > a.maxHp * 0.33 ? 1 : 2;
+          if (L.grime !== step && L.armorBase) {
+            L.grime = step;
+            const ka = step === 0 ? 1 : step === 1 ? 0.78 : 0.55;
+            const kt = step === 0 ? 1 : step === 1 ? 0.88 : 0.7;
+            const ab = L.armorBase, tb = L.tunicBase;
+            L.armor = [ab[0] * ka, ab[1] * ka, ab[2] * ka];
+            L.tunic = [tb[0] * kt, tb[1] * kt, tb[2] * kt]; L.sleeve = L.tunic;
+          }
+          emitHuman(S, j, L, a.weapon, a.shield, weaponHidden(st2, a.weapon), nocked, a.state === S_ALIVE ? hLod : hLod > 1 ? 1 : hLod, st2, a === povAgent);
+          // ladders are drawn by the stage renderer, a man's own load here
+          if (a.load && a.state === S_ALIVE) emitLoad(S, a, j, st2.action === ACT_WORK);
+          if (dist2 < 25600) { // 160^2
+            if (a.state === S_ALIVE || a.state === S_GETUP) {
+              const sr = selected ? 0.8 : 0.55;
+              sh.disc(a.x, a.y + 0.03, a.z, sr, sr, 1, 0, selected ? (a.team === 0 ? SEL : SEL_ENEMY) : SHADOW);
+            } else sh.disc(x, world.stage.floorAt(x, z) + 0.03, z, 0.7, 0.7, 1, 0, SHADOW);
+          } else if (selected) sh.disc(a.x, a.y + 0.05, a.z, 1.2, 1.2, 1, 0, a.team === 0 ? SEL : SEL_ENEMY);
+        } else {
+          const mLod = lod > 2 ? 2 : lod;
+          if (mLod === 2 && a.state === S_ALIVE && (frame + a.id) % (2 * poseSkip) && a.poseValid) {
+            // far animals: reuse last frame's joints (translated)
+            const tx = a.x - a.poseX, ty = a.y - a.poseY, tz = a.z - a.poseZ;
+            if (tx || ty || tz) {
+              if (a.mj) for (let k = 0; k < a.mj.length; k += 3) { a.mj[k] += tx; a.mj[k + 1] += ty; a.mj[k + 2] += tz; }
+              if (a.mj2) for (let k = 0; k < a.mj2.length; k += 3) { a.mj2[k] += tx; a.mj2[k + 1] += ty; a.mj2[k + 2] += tz; }
+              a.basis.ox += tx; a.basis.oy += ty; a.basis.oz += tz;
+              if (a.crew) for (let c = 0; c < a.crew.length; c++) {
+                const cr = a.crew[c];
+                if (cr.alive) for (let k = 0; k < 54; k += 3) { cr.joints[k] += tx; cr.joints[k + 1] += ty; cr.joints[k + 2] += tz; }
+              }
+            }
+          } else {
+            computeMount(a);
+            if (a.crew) for (let c = 0; c < a.crew.length; c++) if (a.crew[c].alive) computeCrew(a, c);
+          }
+          a.poseX = a.x; a.poseY = a.y; a.poseZ = a.z; a.poseValid = true;
+          this.emitMountBody(S, a, mLod);
+          if (a.crew) for (let c = 0; c < a.crew.length; c++) {
+            const cr = a.crew[c];
+            if (!cr.alive) continue;
+            const cj = cr.joints;
+            const nocked = cr.st.action === ACT_SHOOT && cr.st.actionT > 0.1 && cr.st.actionT < 0.8;
+            emitHuman(S, cj, cr.look, cr.weapon, cr.shield, cr.hideWeapon, nocked, mLod, cr.st, a === povAgent && c === 0);
+            // commanders carry a banner on their back
+            if (a.T.commander && c === 0) {
+              const pbx = cj[0] - a.basis.fx * 0.25, pby = cj[1], pbz = cj[2] - a.basis.fz * 0.25;
+              S.box.seg(pbx, pby, pbz, pbx, pby + 2.6, pbz, 1, 0, 0, 0.05, 0.05, cr.look.wood);
+              emitFlag(S, pbx, pby + 2.55, pbz, 0, 1, 0, a.T.commander >= 2 ? C_GOLD : TEAM_FLAG[a.team], a.T.commander >= 2 ? 1.1 : 0.8, a.id);
+            }
+          }
+          if (a.state === S_ALIVE && dist2 < 40000) { // 200^2
+            const len = a.kind === K_ELE ? 2.8 : a.kind === K_CHR ? 2.9 : a.kind === K_ENG ? 3.2 : a.kind === K_DOG ? 0.5 : 1.5;
+            const wid = a.kind === K_ELE ? 2.2 : a.kind === K_CHR ? 2.0 : a.kind === K_ENG ? 2.2 : a.kind === K_DOG ? 0.3 : 0.8;
+            const s = Math.sin(a.heading), c = Math.cos(a.heading);
+            const k = selected ? 1.25 : 1;
+            sh.disc(a.x, a.y + 0.03, a.z, wid * k, len * k, c, s, selected ? (a.team === 0 ? SEL : SEL_ENEMY) : SHADOW);
+          }
         }
       }
     }
     this.visibleCount = vis;
     if (world.landing) this.emitRowers(world.landing, world.stage.WL, cx, cy, cz);
 
-    if (selection) {
+    if (hasSel) {
       for (const r of selection) {
         if (r.order === 'move' && r.team === 0) sh.disc(r.tx, world.stage.floorAt(r.tx, r.tz) + 0.05, r.tz, 2.5, 2.5, 1, 0, SEL);
       }
     }
+    const vtest = this._vtest;
     if (world.proj) world.proj.emit(S, vtest);
     if (stageR) stageR.emitDynamic(S, world, vtest);
     S.flush(); sh.flush();

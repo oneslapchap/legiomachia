@@ -53,7 +53,7 @@ export class Stage {
     this.S = Math.max(1, Math.sqrt(scale) * 0.8); // geometric widening for big armies
     this.flatR = 160 * this.S;
     this.WL = -1e9; this.hasWater = false;
-    this.res = 0.5; this.rx0 = 0; this.rz0 = 0; this.rw = 0; this.rh = 0;
+    this.res = 0.5; this.invRes = 2; this.rx0 = 0; this.rz0 = 0; this.rw = 0; this.rh = 0;
     this.floor = null; this.flags = null;
     this.structs = []; this.gates = []; this.bridges = []; this.ladders = []; this.pontoons = []; this.stakes = [];
     this.stakeGrid = new Map();
@@ -86,13 +86,16 @@ export class Stage {
         const dx = x - hx, dz = z - hz;
         const g = Math.exp(-(dx * dx + dz * dz) / (2 * hs * hs));
         const ang = Math.atan2(dz, dx);
-        const gully = hh > 10 ? -0.55 * g * (1 - g) * Math.pow(Math.max(0, Math.sin(ang * 5 + hx * 0.03)), 2) : 0;
+        const s = hh > 10 ? Math.max(0, Math.sin(ang * 5 + hx * 0.03)) : 0;
+        const gully = hh > 10 ? -0.55 * g * (1 - g) * s * s : 0;
         small += hh * g + gully;
       }
     }
+    if (hills === 0) return small;
     const big = 9 * Math.sin(x * 0.009 + 1.3) * Math.cos(z * 0.011 - 0.4) + 6 * Math.sin(x * 0.021 - z * 0.017) + 7;
     const gNoise = Math.abs(Math.sin(x * 0.028 + Math.sin(z * 0.019) * 1.4));
-    const gullyOut = -1.1 * hills * Math.pow(1 - gNoise, 3);
+    const g1 = 1 - gNoise;
+    const gullyOut = -1.1 * hills * g1 * g1 * g1;
     return small + hills * big + gullyOut;
   }
   canyonHalf(z) { return 15 + 62 * smoothstep(12, 125, Math.abs(z)) * this.S; }
@@ -146,7 +149,35 @@ export class Stage {
   // the outer gates fall. A pond fills the western valley.
   siegeHeight(x, z) {
     const R = this.rings;
-    const d1 = this.ringDist(R[0], x, z);
+    let sb = this._siegeBounds;
+    if (!sb) {
+      const polyBox = poly => {
+        let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9;
+        for (const p of poly) {
+          if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+          if (p[1] < z0) z0 = p[1]; if (p[1] > z1) z1 = p[1];
+        }
+        return { x0, z0, x1, z1 };
+      };
+      const segBox = segs => {
+        let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9;
+        for (const s of segs) {
+          if (s[0] < x0) x0 = s[0]; if (s[0] > x1) x1 = s[0];
+          if (s[2] < x0) x0 = s[2]; if (s[2] > x1) x1 = s[2];
+          if (s[1] < z0) z0 = s[1]; if (s[1] > z1) z1 = s[1];
+          if (s[3] < z0) z0 = s[3]; if (s[3] > z1) z1 = s[3];
+        }
+        return { x0, z0, x1, z1 };
+      };
+      sb = this._siegeBounds = {
+        r0: polyBox(R[0].poly), r1: polyBox(R[1].poly), r2: polyBox(R[2].poly),
+        sc: segBox(R[0].southChain),
+        co: this.corridors ? segBox(this.corridors) : null,
+      };
+    }
+    const b0 = sb.r0;
+    const far0 = x < b0.x0 - 140 || x > b0.x1 + 140 || z < b0.z0 - 140 || z > b0.z1 + 140;
+    const d1 = far0 ? 150 : this.ringDist(R[0], x, z);
     let h;
     if (d1 >= 0) {
       const dx = x - R[0].cx, dz = z - R[0].cz, dist = Math.hypot(dx, dz) || 1;
@@ -155,21 +186,35 @@ export class Stage {
       const steep = R[0].terr - 5.6 * smoothstep(1, 15, d1);
       h = gentle * south + steep * (1 - south);
     } else h = R[0].terr;
-    const w1 = smoothstep(10, -3, d1);
-    const dd = segListDist(R[0].southChain, x, z);
-    const dg = Math.exp(-(((dd - 9) / 4.2) ** 2));
-    h -= 0.85 * dg * (1 - w1);
-    h += (R[0].terr - h) * w1;
-    const cp = this.corridors ? smoothstep(24, 10, segListDist(this.corridors, x, z)) : 0;
+    const w1 = far0 ? 0 : smoothstep(10, -3, d1);
+    const bsc = sb.sc;
+    if (w1 < 1 && x >= bsc.x0 - 60 && x <= bsc.x1 + 60 && z >= bsc.z0 - 60 && z <= bsc.z1 + 60) {
+      const dd = segListDist(R[0].southChain, x, z);
+      const t = (dd - 9) / 4.2;
+      const dg = Math.exp(-(t * t));
+      h -= 0.85 * dg * (1 - w1);
+    }
+    if (w1 > 0) h += (R[0].terr - h) * w1;
+    let cp = 0;
+    const bco = sb.co;
+    if (bco && x >= bco.x0 - 24 && x <= bco.x1 + 24 && z >= bco.z0 - 24 && z <= bco.z1 + 24) {
+      cp = smoothstep(24, 10, segListDist(this.corridors, x, z));
+    }
     const rng = 9 + 13 * cp;
-    h += (R[1].terr - h) * smoothstep(rng, -3, this.ringDist(R[1], x, z));
-    h += (R[2].terr - h) * smoothstep(rng, -3, this.ringDist(R[2], x, z));
+    const b1 = sb.r1;
+    if (x >= b1.x0 - rng && x <= b1.x1 + rng && z >= b1.z0 - rng && z <= b1.z1 + rng) {
+      h += (R[1].terr - h) * smoothstep(rng, -3, this.ringDist(R[1], x, z));
+    }
+    const b2 = sb.r2;
+    if (x >= b2.x0 - rng && x <= b2.x1 + rng && z >= b2.z0 - rng && z <= b2.z1 + rng) {
+      h += (R[2].terr - h) * smoothstep(rng, -3, this.ringDist(R[2], x, z));
+    }
     const namp = d1 > 0 ? clamp(1 - d1 / 140, 0.3, 1) * (1 - w1) : 0;
-    h += (0.45 * Math.sin(x * 0.019 + 0.5) * Math.cos(z * 0.016) + 0.22 * Math.sin(x * 0.047 + z * 0.041)) * namp;
+    if (namp > 0) h += (0.45 * Math.sin(x * 0.019 + 0.5) * Math.cos(z * 0.016) + 0.22 * Math.sin(x * 0.047 + z * 0.041)) * namp;
     const Pd = this.pond;
     if (Pd) {
       const q = ((x - Pd.x) / Pd.rx) ** 2 + ((z - Pd.z) / Pd.rz) ** 2;
-      h += (-2.6 - h) * smoothstep(1.2, 0.55, q);
+      if (q < 1.2) h += (-2.6 - h) * smoothstep(1.2, 0.55, q);
     }
     return h;
   }
@@ -327,15 +372,18 @@ export class Stage {
 
   // ---------------------------------------------------------------- raster
   initRaster(x0, z0, x1, z1) {
-    this.rx0 = x0; this.rz0 = z0;
+    this.rx0 = x0; this.rz0 = z0; this.invRes = 1 / this.res;
     this.rw = Math.ceil((x1 - x0) / this.res); this.rh = Math.ceil((z1 - z0) / this.res);
     this.floor = new Float32Array(this.rw * this.rh).fill(NaN);
     this.flags = new Uint16Array(this.rw * this.rh); // 16-bit: F_ICE is bit 256
   }
   idx(x, z) {
     if (!this.floor) return -1;
-    const ix = Math.floor((x - this.rx0) / this.res), iz = Math.floor((z - this.rz0) / this.res);
-    if (ix < 0 || iz < 0 || ix >= this.rw || iz >= this.rh) return -1;
+    const inv = this.invRes;
+    const fx = (x - this.rx0) * inv, fz = (z - this.rz0) * inv;
+    if (fx < 0 || fz < 0) return -1;
+    const ix = fx | 0, iz = fz | 0;
+    if (ix >= this.rw || iz >= this.rh) return -1;
     return iz * this.rw + ix;
   }
   floorAt(x, z) {

@@ -66,6 +66,11 @@ export const ANIMALS = {
 export function quadStride(P, sp) { return P.stride[0] + Math.min(sp, 14) * P.stride[1]; }
 
 const QL = new Float32Array(NQ * 3);
+function setQ(i, x, y, z, bob, lunge, pcy, pcz, cp, spc) {
+  const dy = y + bob - pcy, dz = z + lunge - pcz;
+  const o = i * 3;
+  QL[o] = x; QL[o + 1] = pcy + dy * cp + dz * spc; QL[o + 2] = pcz - dy * spc + dz * cp;
+}
 
 export function poseQuad(out, st, B, P, dead = false) {
   const L = QL;
@@ -80,15 +85,10 @@ export function poseQuad(out, st, B, P, dead = false) {
   const cp = Math.cos(pitch), spc = Math.sin(pitch);
   const pcy = P.pivot[0], pcz = P.pivot[1];
   const lunge = P.ears ? rear * 0.35 : 0;
-  const set = (i, x, y, z) => {
-    y += bob; z += lunge;
-    const dy = y - pcy, dz = z - pcz;
-    L[i * 3] = x; L[i * 3 + 1] = pcy + dy * cp + dz * spc; L[i * 3 + 2] = pcz - dy * spc + dz * cp;
-  };
-  set(Q.RUMP, P.rump[0], P.rump[1], P.rump[2]);
-  set(Q.CHEST, P.chest[0], P.chest[1], P.chest[2]);
-  set(Q.CENTER, P.center[0], P.center[1], P.center[2]);
-  set(Q.SADDLE, P.saddle[0], P.saddle[1], P.saddle[2]);
+  setQ(Q.RUMP, P.rump[0], P.rump[1], P.rump[2], bob, lunge, pcy, pcz, cp, spc);
+  setQ(Q.CHEST, P.chest[0], P.chest[1], P.chest[2], bob, lunge, pcy, pcz, cp, spc);
+  setQ(Q.CENTER, P.center[0], P.center[1], P.center[2], bob, lunge, pcy, pcz, cp, spc);
+  setQ(Q.SADDLE, P.saddle[0], P.saddle[1], P.saddle[2], bob, lunge, pcy, pcz, cp, spc);
   // idle behaviours: a standing animal grazes in slow cycles
   // (neck drops), paws the ground now and then, tail already sways on
   // st.t — all phased per individual by st.idlePh so a herd never syncs
@@ -96,27 +96,27 @@ export function poseQuad(out, st, B, P, dead = false) {
   const graze = idle * Math.max(0, Math.sin(st.t * 0.21 + st.idlePh * 6.28)) ** 3 * (P.neckBend ? 0.35 : 0.85);
   const neckA = P.neckA - 0.3 * g + 0.12 * Math.sin(TAU * ph + 2) * g + (dead ? -0.6 : 0) + rear * 0.3 - graze;
   const nb = P.neck;
-  set(Q.NECK, nb[0], nb[1], nb[2]);
+  setQ(Q.NECK, nb[0], nb[1], nb[2], bob, lunge, pcy, pcz, cp, spc);
   const look = Math.sin(st.t * 0.4) * 0.05 * (1 - g);
   let mx = look * 0.5, my = nb[1] + Math.sin(neckA) * P.neckLen, mz = nb[2] + Math.cos(neckA) * P.neckLen;
-  set(Q.NECKMID, mx, my, mz);
+  setQ(Q.NECKMID, mx, my, mz, bob, lunge, pcy, pcz, cp, spc);
   const a2 = neckA + P.neckBend + (P.neckBend ? 0.1 * Math.sin(TAU * ph) * g : 0);
   const l2 = P.neckBend ? P.neckLen * 1.1 : P.neckLen * 0.001;
-  const py = my + Math.sin(a2) * l2 + (P.neckBend ? 0 : 0), pz = mz + Math.cos(a2) * l2;
-  set(Q.POLL, look, py, pz);
+  const py = my + Math.sin(a2) * l2, pz = mz + Math.cos(a2) * l2;
+  setQ(Q.POLL, look, py, pz, bob, lunge, pcy, pcz, cp, spc);
   const hA = (P.neckBend ? a2 : neckA) + P.headA - (dead ? 0.4 : 0) + (P.ears ? rear * 0.6 : 0);
-  set(Q.MUZZLE, look * 1.5, py + Math.sin(hA) * P.headLen, pz + Math.cos(hA) * P.headLen);
+  setQ(Q.MUZZLE, look * 1.5, py + Math.sin(hA) * P.headLen, pz + Math.cos(hA) * P.headLen, bob, lunge, pcy, pcz, cp, spc);
   const sway = Math.sin(st.t * 1.3) * 0.12 + Math.sin(TAU * ph) * 0.1 * move;
-  set(Q.TAIL0, P.tail0[0], P.tail0[1], P.tail0[2]);
+  setQ(Q.TAIL0, P.tail0[0], P.tail0[1], P.tail0[2], bob, lunge, pcy, pcz, cp, spc);
   const tl = P.tail[0], ta = P.tailUp ? 0.9 - 0.3 * move : -P.tail[1] + 0.5 * g;
-  set(Q.TAIL1, sway * tl, P.tail0[1] + Math.sin(ta) * tl, P.tail0[2] - Math.abs(Math.cos(ta)) * tl);
+  setQ(Q.TAIL1, sway * tl, P.tail0[1] + Math.sin(ta) * tl, P.tail0[2] - Math.abs(Math.cos(ta)) * tl, bob, lunge, pcy, pcz, cp, spc);
 
   for (let k = 0; k < 4; k++) {
     const front = k < 2, side = k % 2 === 0 ? -1 : 1;
     const r = front ? P.legF : P.legH;
     const i0 = Q.FL0 + k * 3;
     const rx = r[0] * side;
-    set(i0, rx, r[1], r[2]);
+    setQ(i0, rx, r[1], r[2], bob, lunge, pcy, pcz, cp, spc);
     const p = (ph + lerp(P.walkOff[k], P.galOff[k], g)) % 1;
     let o, y = 0;
     if (p < duty) o = A * (1 - 2 * (p / duty));
@@ -157,6 +157,7 @@ export function eleStride(sp) { return 2.0 + Math.min(sp, 8) * 0.55; }
 const EL_ = new Float32Array(NE * 3);
 const E_OFF = [0.25, 0.75, 0.0, 0.5];
 const E_ROOT = [[-0.6, 2.05, 1.0], [0.6, 2.05, 1.0], [-0.6, 2.15, -1.1], [0.6, 2.15, -1.1]];
+function setE(i, x, y, z, bob) { const o = i * 3; EL_[o] = x; EL_[o + 1] = y + bob; EL_[o + 2] = z; }
 
 export function poseElephant(out, st, B, rage = 0) {
   const L = EL_;
@@ -166,34 +167,33 @@ export function poseElephant(out, st, B, rage = 0) {
   const A = duty * eleStride(sp) * 0.5 * move;
   const lift = lerp(0.18, 0.35, g) * move;
   const bob = 0.05 * Math.sin(2 * TAU * ph) * move;
-  const set = (i, x, y, z) => { L[i * 3] = x; L[i * 3 + 1] = y + bob; L[i * 3 + 2] = z; };
-  set(E.RUMP, 0, 2.45, -1.55);
-  set(E.CHEST, 0, 2.5, 1.3);
+  setE(E.RUMP, 0, 2.45, -1.55, bob);
+  setE(E.CHEST, 0, 2.5, 1.3, bob);
   const nod = 0.06 * Math.sin(2 * TAU * ph) * move + rage * 0.25;
-  set(E.HEADTOP, 0, 3.2 + nod * 0.5, 1.75);
-  set(E.HEADLOW, 0, 2.25 + nod, 2.4);
+  setE(E.HEADTOP, 0, 3.2 + nod * 0.5, 1.75, bob);
+  setE(E.HEADLOW, 0, 2.25 + nod, 2.4, bob);
   let x = 0, y = 2.25 + nod, z = 2.4, a = -1.2 + rage * 1.4;
   for (let i = 0; i < 4; i++) {
     a -= 0.12 + 0.13 * Math.sin(t * 1.3 + i * 0.7) - rage * 0.35;
     const len = 0.55 - i * 0.06;
     x += Math.sin(t * 0.9 + i * 0.6) * 0.09 * (i + 1) * 0.5;
     y += Math.sin(a) * len; z += Math.cos(a) * len;
-    set(E.T1 + i, x, y, z);
+    setE(E.T1 + i, x, y, z, bob);
   }
   // tusk length varies per elephant (st.tusk, set from the agent's stats)
   const tk = st.tusk || 1;
-  set(E.TUSKLR, -0.28, 2.35 + nod, 2.2); set(E.TUSKL, -0.36, 2.35 + nod - (2.35 - 2.0) * tk - 0.0, 2.2 + 0.8 * tk);
-  set(E.TUSKRR, 0.28, 2.35 + nod, 2.2); set(E.TUSKR, 0.36, 2.35 + nod - (2.35 - 2.0) * tk, 2.2 + 0.8 * tk);
+  setE(E.TUSKLR, -0.28, 2.35 + nod, 2.2, bob); setE(E.TUSKL, -0.36, 2.35 + nod - (2.35 - 2.0) * tk, 2.2 + 0.8 * tk, bob);
+  setE(E.TUSKRR, 0.28, 2.35 + nod, 2.2, bob); setE(E.TUSKR, 0.36, 2.35 + nod - (2.35 - 2.0) * tk, 2.2 + 0.8 * tk, bob);
   const flap = Math.sin(t * 2.2) * 0.25 + rage * 0.3;
-  set(E.EARLR, -0.55, 2.95, 1.75); set(E.EARL, -1.15 - flap * 0.3, 2.25, 1.45 + flap);
-  set(E.EARRR, 0.55, 2.95, 1.75); set(E.EARR, 1.15 + flap * 0.3, 2.25, 1.45 + flap);
-  set(E.TAIL0, 0, 2.6, -1.62);
-  set(E.TAIL1, Math.sin(t * 1.7) * 0.25, 1.55, -1.8);
-  set(E.HOWDAH, 0, 3.47, -0.3);
-  set(E.MAHOUT, 0, 3.32, 1.2);
+  setE(E.EARLR, -0.55, 2.95, 1.75, bob); setE(E.EARL, -1.15 - flap * 0.3, 2.25, 1.45 + flap, bob);
+  setE(E.EARRR, 0.55, 2.95, 1.75, bob); setE(E.EARR, 1.15 + flap * 0.3, 2.25, 1.45 + flap, bob);
+  setE(E.TAIL0, 0, 2.6, -1.62, bob);
+  setE(E.TAIL1, Math.sin(t * 1.7) * 0.25, 1.55, -1.8, bob);
+  setE(E.HOWDAH, 0, 3.47, -0.3, bob);
+  setE(E.MAHOUT, 0, 3.32, 1.2, bob);
   for (let k = 0; k < 4; k++) {
     const r = E_ROOT[k], i0 = E.FL0 + k * 3;
-    set(i0, r[0], r[1], r[2]);
+    setE(i0, r[0], r[1], r[2], bob);
     const p = (ph + E_OFF[k]) % 1;
     let o, yy = 0;
     if (p < duty) o = A * (1 - 2 * (p / duty));

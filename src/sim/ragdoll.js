@@ -7,8 +7,8 @@ import { rand } from '../util.js';
 const RIGID = 1;
 const MAX_UP = 6, MAX_H = 14; // m/s caps on the velocity a body may pick up from constraint corrections
 function buildConstraints(weaponHand) {
-  const c = [];
-  const add = (a, b, mn = RIGID, mx = RIGID) => c.push(a, b, mn, mx);
+  const idx = [], fac = [];
+  const add = (a, b, mn = RIGID, mx = RIGID) => { idx.push(a * 3, b * 3); fac.push(mn, mx); };
   // bones
   add(J.PELVIS, J.NECK); add(J.NECK, J.HEAD, 0.95, 1);
   add(J.NECK, J.LSHO); add(J.NECK, J.RSHO); add(J.LSHO, J.RSHO);
@@ -28,7 +28,7 @@ function buildConstraints(weaponHand) {
   const hand = weaponHand === 'l' ? J.LHAND : J.RHAND, elb = weaponHand === 'l' ? J.LELB : J.RELB;
   add(J.WBASE, hand); add(J.WTIP, hand); add(J.WBASE, J.WTIP); add(J.WTIP, elb); add(J.WBASE, elb);
   add(J.SHN, J.LHAND); add(J.SHN, J.LELB);
-  return c;
+  return { idx: new Int32Array(idx), fac: new Float64Array(fac) };
 }
 const CON_R = buildConstraints('r');
 const CON_L = buildConstraints('l');
@@ -47,12 +47,17 @@ export class Ragdoll {
     this.v = new Float32Array(NJ * 3);
     this.p = new Float32Array(NJ * 3);
     const con = weaponHand === 'l' ? CON_L : CON_R;
-    this.con = con;
-    const nc = con.length / 4;
-    this.rest = new Float32Array(nc);
+    this.conIdx = con.idx;
+    const nc = con.idx.length >> 1;
+    this.mn = new Float64Array(nc);
+    this.mx = new Float64Array(nc);
+    const fac = con.fac;
     for (let k = 0; k < nc; k++) {
-      const a = con[k * 4] * 3, b = con[k * 4 + 1] * 3;
-      this.rest[k] = Math.hypot(joints[a] - joints[b], joints[a + 1] - joints[b + 1], joints[a + 2] - joints[b + 2]);
+      const k2 = k << 1;
+      const a = con.idx[k2], b = con.idx[k2 + 1];
+      const r = Math.fround(Math.hypot(joints[a] - joints[b], joints[a + 1] - joints[b + 1], joints[a + 2] - joints[b + 2]));
+      this.mn[k] = r * fac[k2];
+      this.mx[k] = r * fac[k2 + 1];
     }
     this.sleeping = false;
     this.calm = 0;
@@ -80,11 +85,13 @@ export class Ragdoll {
     this.age += dt;
     const x = this.x, v = this.v, p = this.p;
     const n3 = NJ * 3;
-    const damp = Math.pow(0.985, dt * 60);
+    const dt60 = dt * 60;
+    const damp = dt60 === 1 ? 0.985 : Math.pow(0.985, dt60);
     const WL = waterLevel();
-    const wdamp = Math.pow(0.9, dt * 60);
+    const wdamp = dt60 === 1 ? 0.9 : Math.pow(0.9, dt60);
+    const grav = 9.8 * dt;
     for (let i = 0; i < n3; i += 3) {
-      v[i + 1] -= 9.8 * dt;
+      v[i + 1] -= grav;
       if (x[i + 1] < WL) {
         // water: heavy drag, bodies sink slowly
         v[i] *= wdamp; v[i + 2] *= wdamp; v[i + 1] = Math.max(v[i + 1] * wdamp, -0.6);
@@ -93,17 +100,18 @@ export class Ragdoll {
       p[i + 1] = x[i + 1] + v[i + 1] * dt * damp;
       p[i + 2] = x[i + 2] + v[i + 2] * dt * damp;
     }
-    const con = this.con, rest = this.rest, nc = rest.length;
+    const idx = this.conIdx, mnArr = this.mn, mxArr = this.mx, nc = mnArr.length;
     // ground height sampled once per step (particles move only cm per step)
     const gh = this.gh;
     for (let i = 0; i < NJ; i++) gh[i] = floorBelow(p[i * 3], p[i * 3 + 2], x[i * 3 + 1]) + RADIUS[i];
     for (let it = 0; it < 5; it++) {
       for (let k = 0; k < nc; k++) {
-        const a = con[k * 4] * 3, b = con[k * 4 + 1] * 3;
-        const r = rest[k], mn = r * con[k * 4 + 2], mx = r * con[k * 4 + 3];
+        const k2 = k << 1;
+        const a = idx[k2], b = idx[k2 + 1];
         const dx = p[b] - p[a], dy = p[b + 1] - p[a + 1], dz = p[b + 2] - p[a + 2];
         const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (d < 1e-6) continue;
+        const mn = mnArr[k], mx = mxArr[k];
         let tgt;
         if (d < mn) tgt = mn; else if (d > mx) tgt = mx; else continue;
         const f = ((d - tgt) / d) * 0.5;
@@ -124,13 +132,14 @@ export class Ragdoll {
     }
     let maxV2 = 0;
     const inv = 1 / dt;
+    const maxH2 = MAX_H * MAX_H;
     for (let i = 0; i < n3; i += 3) {
       let vx = (p[i] - x[i]) * inv, vy = (p[i + 1] - x[i + 1]) * inv, vz = (p[i + 2] - x[i + 2]) * inv;
       // position corrections (a limb dragged back over a wall edge, a foot pushed out of the
       // floor) turn into velocity here; without a cap they launch the body tens of metres
       if (vy > MAX_UP) vy = MAX_UP;
       const h2 = vx * vx + vz * vz;
-      if (h2 > MAX_H * MAX_H) { const k = MAX_H / Math.sqrt(h2); vx *= k; vz *= k; }
+      if (h2 > maxH2) { const k = MAX_H / Math.sqrt(h2); vx *= k; vz *= k; }
       v[i] = vx; v[i + 1] = vy; v[i + 2] = vz;
       x[i] = p[i]; x[i + 1] = p[i + 1]; x[i + 2] = p[i + 2];
       const s2 = vx * vx + vy * vy + vz * vz;

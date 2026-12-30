@@ -67,9 +67,16 @@ export class AnimState {
   // advance animation clocks; returns true on the frame the action's "event"
   // (blade impact / release / hammer blow) happens
   tick(dt) {
-    this.phase += (dt * this.speed) / strideLen(this.speed);
-    if (this.phase > 1) this.phase -= Math.floor(this.phase);
-    this.flinch = Math.max(0, this.flinch - dt * 2.2);
+    const sp = this.speed;
+    if (sp > 0) {
+      let ph = this.phase + (dt * sp) / (0.9 + (sp < 7.5 ? sp : 7.5) * 0.45);
+      if (ph > 1) ph -= Math.floor(ph);
+      this.phase = ph;
+    }
+    if (this.flinch > 0) {
+      const fl = this.flinch - dt * 2.2;
+      this.flinch = fl > 0 ? fl : 0;
+    }
     this.idleT += dt;
     let evt = false;
     if (this.action !== ACT_NONE) {
@@ -466,15 +473,23 @@ export function poseHuman(out, st, weapon, shield, seat, B) {
   // plane and swap the L/R joint slots — weapon lands in the left hand,
   // shield in the right, and nothing in the sim ever knows
   if (st.lefty) {
-    for (let i = 0; i < NJ; i++) L[i * 3] = -L[i * 3];
-    for (const [a, b] of [[J.LSHO, J.RSHO], [J.LELB, J.RELB], [J.LHAND, J.RHAND], [J.LHIP, J.RHIP], [J.LKNEE, J.RKNEE], [J.LFOOT, J.RFOOT]]) {
-      for (let k = 0; k < 3; k++) { const t = L[a * 3 + k]; L[a * 3 + k] = L[b * 3 + k]; L[b * 3 + k] = t; }
+    for (let i = 0; i < NJ * 3; i += 3) L[i] = -L[i];
+    for (let p = 0; p < LEFTY_SWAPS.length; p += 2) {
+      const a = LEFTY_SWAPS[p], b = LEFTY_SWAPS[p + 1];
+      let t = L[a]; L[a] = L[b]; L[b] = t;
+      t = L[a + 1]; L[a + 1] = L[b + 1]; L[b + 1] = t;
+      t = L[a + 2]; L[a + 2] = L[b + 2]; L[b + 2] = t;
     }
   }
 
   // ---- to world ----
   toWorld(out, L, NJ, B);
 }
+
+const LEFTY_SWAPS = new Int32Array([
+  J.LSHO * 3, J.RSHO * 3, J.LELB * 3, J.RELB * 3, J.LHAND * 3, J.RHAND * 3,
+  J.LHIP * 3, J.RHIP * 3, J.LKNEE * 3, J.RKNEE * 3, J.LFOOT * 3, J.RFOOT * 3,
+]);
 
 // Cheap far-LOD pose: no IK, just swinging limbs (used beyond ~170 m).
 // right-hand windup / strike / recover blend of a one-handed attack
@@ -484,27 +499,26 @@ function swingRH(rh, aw, as, ar) {
   mixRel(rh, J.RSHO, 0.05, -0.45, 0.05, ar);
 }
 export function poseHumanFar(out, st, weapon, B) {
-  const s = st.scale, sp = st.speed, move = Math.min(1, sp);
+  const s = st.scale, sp = st.speed, move = sp < 1 ? sp : 1;
   const sw = Math.sin(TAU * st.phase) * 0.35 * move;
   const py = 0.93 * s, lean = 0.25 * st.run * move + 0.1 * st.combat;
-  const set = (i, x, y, z) => { L[i * 3] = x; L[i * 3 + 1] = y; L[i * 3 + 2] = z; };
-  set(J.PELVIS, 0, py, 0);
-  set(J.NECK, 0, py + 0.5 * s, lean * 0.5);
-  set(J.HEAD, 0, py + 0.77 * s, lean * 0.55);
-  set(J.LSHO, -0.18 * s, py + 0.44 * s, lean * 0.45); set(J.RSHO, 0.18 * s, py + 0.44 * s, lean * 0.45);
-  set(J.LHAND, -0.22 * s, py - 0.05, sw * 0.8 + 0.1); set(J.RHAND, 0.22 * s, py - 0.05, -sw * 0.8 + 0.1 + st.combat * 0.3);
-  set(J.LELB, -0.21 * s, py + 0.2, sw * 0.3); set(J.RELB, 0.21 * s, py + 0.2, -sw * 0.3);
-  set(J.LHIP, -0.1 * s, py - 0.05, 0); set(J.RHIP, 0.1 * s, py - 0.05, 0);
-  set(J.LFOOT, -0.12 * s, 0.07, -sw); set(J.RFOOT, 0.12 * s, 0.07, sw);
-  set(J.LKNEE, -0.11 * s, 0.5 * s, -sw * 0.5 + 0.04); set(J.RKNEE, 0.11 * s, 0.5 * s, sw * 0.5 + 0.04);
+  setL(J.PELVIS, 0, py, 0);
+  setL(J.NECK, 0, py + 0.5 * s, lean * 0.5);
+  setL(J.HEAD, 0, py + 0.77 * s, lean * 0.55);
+  setL(J.LSHO, -0.18 * s, py + 0.44 * s, lean * 0.45); setL(J.RSHO, 0.18 * s, py + 0.44 * s, lean * 0.45);
+  setL(J.LHAND, -0.22 * s, py - 0.05, sw * 0.8 + 0.1); setL(J.RHAND, 0.22 * s, py - 0.05, -sw * 0.8 + 0.1 + st.combat * 0.3);
+  setL(J.LELB, -0.21 * s, py + 0.2, sw * 0.3); setL(J.RELB, 0.21 * s, py + 0.2, -sw * 0.3);
+  setL(J.LHIP, -0.1 * s, py - 0.05, 0); setL(J.RHIP, 0.1 * s, py - 0.05, 0);
+  setL(J.LFOOT, -0.12 * s, 0.07, -sw); setL(J.RFOOT, 0.12 * s, 0.07, sw);
+  setL(J.LKNEE, -0.11 * s, 0.5 * s, -sw * 0.5 + 0.04); setL(J.RKNEE, 0.11 * s, 0.5 * s, sw * 0.5 + 0.04);
   const up = weapon === W_PIKE || weapon === W_SPEAR || weapon === W_BANNER;
   const lev = st.combat > 0.5 || st.run > 0.5;
   const hx = L[24], hy = L[25], hz = L[26];
   const len = weapon === W_PIKE ? 4.5 : weapon === W_SPEAR ? 2.6 : weapon === W_BANNER ? 3.4 : weapon === W_DAGGER ? 0.48 : 0.8;
   const dy = up && !lev ? 1 : 0.2, dz = up && !lev ? 0.1 : 1;
-  set(J.WBASE, hx, hy - dy * len * 0.3, hz - dz * len * 0.3);
-  set(J.WTIP, hx, hy + dy * len * 0.7, hz + dz * len * 0.7);
-  set(J.SHN, L[15], L[16], L[17] + 0.12);
+  setL(J.WBASE, hx, hy - dy * len * 0.3, hz - dz * len * 0.3);
+  setL(J.WTIP, hx, hy + dy * len * 0.7, hz + dz * len * 0.7);
+  setL(J.SHN, L[15], L[16], L[17] + 0.12);
   toWorld(out, L, NJ, B);
 }
 

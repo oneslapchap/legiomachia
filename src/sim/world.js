@@ -78,7 +78,9 @@ export class World {
   start() { if (this.phase === 'deploy') { this.phase = 'battle'; this.battleT0 = this.time; this.emit('start'); } }
 
   // ------------------------------------------------------------- grid
-  buildGrid() { this.grid.build(this.agents); }
+  // Agents are registered through addAgent (static fields) and collide() refreshes
+  // coordinates/state after movement, so the per-step rebuild only needs cells.
+  buildGrid() { this.grid.build(this.agents, false); }
   query(x, z, R) { return this.grid.query(x, z, R); }
 
   // ------------------------------------------------------------- orders
@@ -198,20 +200,31 @@ export class World {
       }
     }
     this.collide(dt);
+    const stage = this.stage;
     for (let i = 0; i < A.length; i++) {
       const a = A[i];
-      if (a.state === S_ALIVE || a.state === S_GETUP) this.constrain(a, false, dt);
+      if (a.state !== S_ALIVE && a.state !== S_GETUP) continue;
+      // On flat ground an untouched, non-swimming body that already ran the
+      // voluntary constrain this step would just re-cache identical values.
+      if (!stage.sloped && a.state === S_ALIVE && !a.swimming &&
+          a.floorStep === sn && a.floorVersion === stage.version &&
+          a.floorX === a.x && a.floorZ === a.z && a.y === a.floorY) continue;
+      this.constrain(a, false, dt);
     }
     for (let i = 0; i < A.length; i++) {
       const a = A[i];
       if (a.state === S_GONE || a.frozen) continue;
-      if (a.kind === K_INF) this.animInf(a, dt); else this.animMount(a, dt);
+      if (a.kind === K_INF) {
+        if (a.state === S_ALIVE || a.state === S_GETUP) this.animInf(a, dt);
+        else a.yOff = 0; // dead infantry: animInf's only action
+      } else this.animMount(a, dt);
     }
     const RL = this.ragList;
+    const wl = this.stage.hasWater ? this.stage.WL : -1e9;
     for (let i = RL.length - 1; i >= 0; i--) {
       const a = RL[i];
       if (!a.rag) { RL.splice(i, 1); continue; }
-      a.rag.step(dt);
+      a.rag.step(dt, wl);
       if (a.state === S_DOWN) {
         a.downT += dt;
         if (a.hp > 0 && a.downT > 1.2 && (a.rag.sleeping || a.downT > 3.0)) this.getUp(a);
@@ -312,7 +325,7 @@ export class World {
   groundDrag(a) {
     const st = this.stage;
     let drag = 0;
-    const mud = st.mudAt ? st.mudAt(a.x, a.z) : 0;
+    const mud = (st.mudAreas || st.paddy) ? st.mudAt(a.x, a.z) : 0;
     if (mud > 0) {
       const heavy = a.kind === K_INF || a.kind === K_DOG ? (a.T.armorHeavy ? 0.55 : 0.3) : a.kind === K_CAV ? 0.75 : 1;
       drag = Math.max(drag, mud * heavy);
@@ -323,7 +336,7 @@ export class World {
     const T = a.T;
     let v = (T.run || T.max) * a.runMul * (0.62 + 0.38 * a.stamina);
     v *= 1 - 0.62 * this.groundDrag(a);
-    if (this.stage.iceAt && this.stage.iceAt(a.x, a.z)) v *= 0.92; // ice: surer to slide than to hurry
+    if (this.stage.ice && this.stage.iceAt(a.x, a.z)) v *= 0.92; // ice: surer to slide than to hurry
     if (a.swimming) v = 0.9;
     else if (a.climbing) v = Math.min(v, 1.1);
     else if (this.stage.hasWater && this.stage.WL - a.y > 0.3) v *= 0.55;
@@ -355,7 +368,7 @@ export class World {
     const dl = Math.hypot(dvx, dvz);
     if (dl > lim) { dvx *= lim / dl; dvz *= lim / dl; }
     let ax = dvx - a.vx, az = dvz - a.vz;
-    const ice = this.stage.iceAt && this.stage.iceAt(a.x, a.z);
+    const ice = this.stage.ice && this.stage.iceAt(a.x, a.z);
     const l = Math.hypot(ax, az), maxA = (a.kind === K_DOG ? 14 : 9) * (ice ? 0.55 : 1) * dt;
     if (l > maxA) { ax *= maxA / l; az *= maxA / l; }
     a.vx += ax; a.vz += az;
@@ -376,7 +389,7 @@ export class World {
     a.prevX = a.x; a.prevZ = a.z; a.prevY = a.y;
     const T = a.T;
     const sp0 = Math.hypot(a.vx, a.vz);
-    const onIce = this.stage.iceAt && this.stage.iceAt(a.x, a.z);
+    const onIce = this.stage.ice && this.stage.iceAt(a.x, a.z);
     const turn = T.turn * (sp0 < 3 ? 1.6 : 1) * (onIce ? 0.5 : 1) * dt; // cavalry cannot wheel on ice
     a.heading = wrapAngle(a.heading + clamp(wrapAngle(a.dh - a.heading), -turn, turn));
     const fx = Math.sin(a.heading), fz = Math.cos(a.heading);
@@ -606,32 +619,63 @@ export class World {
 
   // ------------------------------------------------------------- collisions
   collide() {
-    const A = this.agents, q = this.qbuf, g = this.grid;
+    const A = this.agents, q = this.qbuf, g = this.grid, cap = q.length;
     g.refreshPositions(A);
-    for (let i = 0; i < A.length; i++) {
+    // Broad phase reads the grid's typed arrays instead of agent objects.
+    // The outer query streams cell items directly instead of filling qbuf;
+    // nested queries still write qbuf, and anything they overwrite is read
+    // from qbuf for the rest of the loop (matching the original shared-buffer
+    // semantics without paying for the outer query's writes).
+    const gx = g.x, gy = g.y, gz = g.z, gRad = g.radius, gExt = g.extent;
+    const gKind = g.kind, gTeam = g.team;
+    const gsize = g.size, gcell = g.cell, ghalf = g.half;
+    const starts = g.cellStart, counts = g.cellCount, items = g.cellItems;
+    const n = A.length;
+    for (let i = 0; i < n; i++) {
       const a = A[i];
       if (a.state !== S_ALIVE && a.state !== S_GETUP) continue;
-      const big = a.kind !== K_INF && a.kind !== K_DOG;
-      const R = big ? a.radius + a.ext + 3.8 : 1.15;
-      const n = this.query(a.x, a.z, R);
-      for (let k = 0; k < n; k++) {
-        const j = q[k];
-        if (j === i) continue;
-        const b = A[j];
-        const bBig = b.kind !== K_INF && b.kind !== K_DOG;
-        if (!big && bBig) continue;
-        if (big === bBig && j < i) continue;
-        // Conservative double-precision broad phase; the original solver and
-        // shared query-buffer visitation (including nested queries) stay intact.
-        if (Math.abs(a.y - g.y[j]) > 1.6000001) continue;
-        const dx = g.x[j] - a.x, dz = g.z[j] - a.z;
-        let bound = a.radius + g.radius[j] + a.ext + g.extent[j] + 1e-7;
-        if (a.team === b.team) bound += big && bBig ? 0.9 : big || bBig ? 0.35 : a.kind === K_INF && b.kind === K_INF ? 0.4 : 0.2;
-        if (dx * dx + dz * dz >= bound * bound) continue;
-        this.resolvePair(a, b);
-        g.x[i] = a.x; g.y[i] = a.y; g.z[i] = a.z;
-        g.x[j] = b.x; g.y[j] = b.y; g.z[j] = b.z;
-        if (a.state !== S_ALIVE && a.state !== S_GETUP) break;
+      const akind = a.kind, ateam = a.team, arad = a.radius, aext = a.ext;
+      const big = akind !== K_INF && akind !== K_DOG;
+      const R = big ? arad + aext + 3.8 : 1.15;
+      let x0 = Math.floor((a.x - R + ghalf) / gcell); x0 = x0 < 0 ? 0 : x0 >= gsize ? gsize - 1 : x0;
+      let x1 = Math.floor((a.x + R + ghalf) / gcell); x1 = x1 < 0 ? 0 : x1 >= gsize ? gsize - 1 : x1;
+      let z0 = Math.floor((a.z - R + ghalf) / gcell); z0 = z0 < 0 ? 0 : z0 >= gsize ? gsize - 1 : z0;
+      let z1 = Math.floor((a.z + R + ghalf) / gcell); z1 = z1 < 0 ? 0 : z1 >= gsize ? gsize - 1 : z1;
+      // Nested queries write a prefix of qbuf; qMax tracks how far that prefix
+      // reaches, so later indices fall back to the streamed outer result.
+      g.qMax = 0;
+      let qMax = 0, k = 0, done = false;
+      let ax = a.x, ay = a.y, az = a.z;
+      for (let zz = z0; zz <= z1 && !done; zz++) {
+        const row = zz * gsize;
+        for (let xx = x0; xx <= x1; xx++) {
+          const c = row + xx, start = starts[c], end = start + counts[c];
+          const rem = cap - k;
+          const e = end - start > rem ? start + rem : end;
+          for (let p = start; p < e; p++) {
+            const j = k < qMax ? q[k] : items[p];
+            k++;
+            if (j === i) continue;
+            const bk = gKind[j];
+            const bBig = bk !== K_INF && bk !== K_DOG;
+            if (!big && bBig) continue;
+            if (big === bBig && j < i) continue;
+            // Conservative double-precision broad phase; the original solver and
+            // shared query-buffer visitation (including nested queries) stay intact.
+            if (Math.abs(ay - gy[j]) > 1.6000001) continue;
+            const dx = gx[j] - ax, dz = gz[j] - az;
+            let bound = arad + gRad[j] + aext + gExt[j] + 1e-7;
+            if (ateam === gTeam[j]) bound += big && bBig ? 0.9 : big || bBig ? 0.35 : akind === K_INF && bk === K_INF ? 0.4 : 0.2;
+            if (dx * dx + dz * dz >= bound * bound) continue;
+            const b = A[j];
+            this.resolvePair(a, b);
+            gx[i] = ax = a.x; gy[i] = ay = a.y; gz[i] = az = a.z;
+            gx[j] = b.x; gy[j] = b.y; gz[j] = b.z;
+            qMax = g.qMax;
+            if (a.state !== S_ALIVE && a.state !== S_GETUP) { done = true; break; }
+          }
+          if (done || k >= cap) { done = true; break; }
+        }
       }
     }
   }
@@ -764,6 +808,23 @@ export class World {
 }
 
 // contact, damage, morale and missile hits live in combat.js (Combat.f(world, ...))
-for (const k of ['impact', 'resolveMelee', 'damageInf', 'damageMount', 'damageCrew', 'poseForRagdoll', 'killInf', 'knockDown', 'getUp', 'killMount', 'dismount', 'moraleHit', 'moraleEvent', 'missileHit', 'rockImpact']) World.prototype[k] = function (...args) { return Combat[k](this, ...args); };
+const WRAP = {
+  impact(a, b, relv, nx, nz) { return Combat.impact(this, a, b, relv, nx, nz); },
+  resolveMelee(att, ax, az, t, weapon, dmgMul, mounted) { return Combat.resolveMelee(this, att, ax, az, t, weapon, dmgMul, mounted); },
+  damageInf(t, dmg, dx, dz, force, att, knock) { return Combat.damageInf(this, t, dmg, dx, dz, force, att, knock); },
+  damageMount(t, dmg, dx, dz, cause) { return Combat.damageMount(this, t, dmg, dx, dz, cause); },
+  damageCrew(t, ci, dmg, dx, dz) { return Combat.damageCrew(this, t, ci, dmg, dx, dz); },
+  poseForRagdoll(a) { return Combat.poseForRagdoll(this, a); },
+  killInf(a, vx, vy, vz, ix, iy, iz, topple) { return Combat.killInf(this, a, vx, vy, vz, ix, iy, iz, topple); },
+  knockDown(a, vx, vy, vz, topple) { return Combat.knockDown(this, a, vx, vy, vz, topple); },
+  getUp(a) { return Combat.getUp(this, a); },
+  killMount(a, dx, dz, cause) { return Combat.killMount(this, a, dx, dz, cause); },
+  dismount(a, ci, vx, vy, vz, dies) { return Combat.dismount(this, a, ci, vx, vy, vz, dies); },
+  moraleHit(a, d) { return Combat.moraleHit(this, a, d); },
+  moraleEvent(a, d, R) { return Combat.moraleEvent(this, a, d, R); },
+  missileHit(ax, ay, az, vx, vy, vz, team, type, dmgMul) { return Combat.missileHit(this, ax, ay, az, vx, vy, vz, team, type, dmgMul); },
+  rockImpact(x, y, z, vx, vz, team, type) { return Combat.rockImpact(this, x, y, z, vx, vz, team, type); },
+};
+for (const k in WRAP) World.prototype[k] = WRAP[k];
 
 export { K_INF, K_CAV, K_ELE, K_CHR, K_DOG, K_ENG };

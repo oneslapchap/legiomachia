@@ -41,6 +41,9 @@ const UPPER = new Float32Array(NJ);
 [J.NECK, J.HEAD, J.LSHO, J.RSHO, J.LELB, J.RELB, J.LHAND, J.RHAND, J.WBASE, J.WTIP, J.SHN].forEach(i => (UPPER[i] = 1));
 [J.PELVIS].forEach(i => (UPPER[i] = 0.5));
 
+// Math.pow results are identical for a repeated dt; cache them per step size.
+let dampDt = -1, dampV = 0, wdampV = 0;
+
 export class Ragdoll {
   constructor(joints, weaponHand) {
     this.x = new Float32Array(joints);
@@ -50,9 +53,14 @@ export class Ragdoll {
     this.con = con;
     const nc = con.length / 4;
     this.rest = new Float32Array(nc);
+    this.ca = new Int32Array(nc); this.cb = new Int32Array(nc);
+    this.cmin = new Float64Array(nc); this.cmax = new Float64Array(nc);
     for (let k = 0; k < nc; k++) {
       const a = con[k * 4] * 3, b = con[k * 4 + 1] * 3;
       this.rest[k] = Math.hypot(joints[a] - joints[b], joints[a + 1] - joints[b + 1], joints[a + 2] - joints[b + 2]);
+      this.ca[k] = a; this.cb[k] = b;
+      const r = this.rest[k];
+      this.cmin[k] = r * con[k * 4 + 2]; this.cmax[k] = r * con[k * 4 + 3];
     }
     this.sleeping = false;
     this.calm = 0;
@@ -75,14 +83,15 @@ export class Ragdoll {
     }
     this.sleeping = false; this.calm = 0;
   }
-  step(dt) {
+  step(dt, wl) {
     if (this.sleeping) return;
     this.age += dt;
     const x = this.x, v = this.v, p = this.p;
     const n3 = NJ * 3;
-    const damp = Math.pow(0.985, dt * 60);
-    const WL = waterLevel();
-    const wdamp = Math.pow(0.9, dt * 60);
+    let damp, wdamp;
+    if (dt === dampDt) { damp = dampV; wdamp = wdampV; }
+    else { dampDt = dt; damp = dampV = Math.pow(0.985, dt * 60); wdamp = wdampV = Math.pow(0.9, dt * 60); }
+    const WL = wl === undefined ? waterLevel() : wl;
     for (let i = 0; i < n3; i += 3) {
       v[i + 1] -= 9.8 * dt;
       if (x[i + 1] < WL) {
@@ -93,14 +102,14 @@ export class Ragdoll {
       p[i + 1] = x[i + 1] + v[i + 1] * dt * damp;
       p[i + 2] = x[i + 2] + v[i + 2] * dt * damp;
     }
-    const con = this.con, rest = this.rest, nc = rest.length;
+    const ca = this.ca, cb = this.cb, cmin = this.cmin, cmax = this.cmax, nc = ca.length;
     // ground height sampled once per step (particles move only cm per step)
     const gh = this.gh;
     for (let i = 0; i < NJ; i++) gh[i] = floorBelow(p[i * 3], p[i * 3 + 2], x[i * 3 + 1]) + RADIUS[i];
     for (let it = 0; it < 5; it++) {
       for (let k = 0; k < nc; k++) {
-        const a = con[k * 4] * 3, b = con[k * 4 + 1] * 3;
-        const r = rest[k], mn = r * con[k * 4 + 2], mx = r * con[k * 4 + 3];
+        const a = ca[k], b = cb[k];
+        const mn = cmin[k], mx = cmax[k];
         const dx = p[b] - p[a], dy = p[b + 1] - p[a + 1], dz = p[b + 2] - p[a + 2];
         const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (d < 1e-6) continue;

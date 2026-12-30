@@ -78,7 +78,7 @@ export class World {
   start() { if (this.phase === 'deploy') { this.phase = 'battle'; this.battleT0 = this.time; this.emit('start'); } }
 
   // ------------------------------------------------------------- grid
-  buildGrid() { this.grid.build(this.agents); }
+  buildGrid() { this.grid.build(this.agents, true); }
   query(x, z, R) { return this.grid.query(x, z, R); }
 
   // ------------------------------------------------------------- orders
@@ -198,11 +198,15 @@ export class World {
       }
     }
     this.collide(dt);
-    for (let i = 0; i < A.length; i++) {
+    const st = this.stage, stVer = st.version, sloped = st.sloped;
+    for (let i = 0, len = A.length; i < len; i++) {
       const a = A[i];
-      if (a.state === S_ALIVE || a.state === S_GETUP) this.constrain(a, false, dt);
+      if (a.state === S_ALIVE || a.state === S_GETUP) {
+        if (!a.swimming && a.floorStep === sn && a.floorVersion === stVer && a.floorX === a.x && a.floorZ === a.z && (!sloped || a.prevY <= a.floorY) && a.y === a.floorY) continue;
+        this.constrain(a, false, dt);
+      }
     }
-    for (let i = 0; i < A.length; i++) {
+    for (let i = 0, len = A.length; i < len; i++) {
       const a = A[i];
       if (a.state === S_GONE || a.frozen) continue;
       if (a.kind === K_INF) this.animInf(a, dt); else this.animMount(a, dt);
@@ -260,21 +264,30 @@ export class World {
     // sight: weather factor, cut further if the LOOKER stands in fire smoke
     R *= this.env.vis * (this.fire ? this.fire.smokeMulAt(a.x, a.z) : 1);
     nBest = null; nD = R;
-    for (const r of this.regs) {
-      if (r.team === a.team || r.alive === 0) continue;
-      if (Math.hypot(r.cx - a.x, r.cz - a.z) > R + 80) continue;
+    const regs = this.regs, ax = a.x, az = a.z, team = a.team;
+    const maxR = R + 80, maxR2 = maxR * maxR;
+    for (let i = 0, len = regs.length; i < len; i++) {
+      const r = regs[i];
+      if (r.team === team || r.alive === 0) continue;
+      const dx = r.cx - ax, dz = r.cz - az;
+      if (dx * dx + dz * dz > maxR2) continue;
       this.scanNearest(a, r.agents, sameLevel);
     }
     return nBest;
   }
   // the enemy of a in agents nearer than nD (strictly) becomes nBest
   scanNearest(a, agents, sameLevel) {
-    for (const t of agents) {
-      if (!this.isEnemy(a, t) || sameLevel && !this.sameLevel(a, t)) continue;
-      const dx = t.x - a.x, dz = t.z - a.z, limit = nD + 1e-7;
-      if (dx * dx + dz * dz > limit * limit) continue;
+    const ax = a.x, ay = a.y, az = a.z, team = a.team;
+    let limit = nD + 1e-7, limit2 = limit * limit;
+    for (let i = 0, len = agents.length; i < len; i++) {
+      const t = agents[i];
+      const st = t.state;
+      if (t.team === team || t.team < 0 || (st !== S_ALIVE && st !== S_GETUP) || t.riderless) continue;
+      if (sameLevel && Math.abs(t.y - ay) >= 1.7) continue;
+      const dx = t.x - ax, dz = t.z - az;
+      if (dx * dx + dz * dz > limit2) continue;
       const d = Math.hypot(dx, dz);
-      if (d < nD) { nD = d; nBest = t; }
+      if (d < nD) { nD = d; nBest = t; limit = nD + 1e-7; limit2 = limit * limit; }
     }
   }
   setTarget(a, t) {
@@ -311,37 +324,39 @@ export class World {
   // mounts and engines sink, light infantry and dogs barely notice
   groundDrag(a) {
     const st = this.stage;
-    let drag = 0;
-    const mud = st.mudAt ? st.mudAt(a.x, a.z) : 0;
-    if (mud > 0) {
-      const heavy = a.kind === K_INF || a.kind === K_DOG ? (a.T.armorHeavy ? 0.55 : 0.3) : a.kind === K_CAV ? 0.75 : 1;
-      drag = Math.max(drag, mud * heavy);
-    }
-    return drag; // 0..1 fraction of speed lost
+    if (!st.mudAreas && !st.paddy) return 0;
+    const mud = st.mudAt(a.x, a.z);
+    if (mud <= 0) return 0;
+    const heavy = a.kind === K_INF || a.kind === K_DOG ? (a.T.armorHeavy ? 0.55 : 0.3) : a.kind === K_CAV ? 0.75 : 1;
+    return mud * heavy; // 0..1 fraction of speed lost
   }
   maxSpeed(a) {
-    const T = a.T;
+    const T = a.T, st = this.stage;
     let v = (T.run || T.max) * a.runMul * (0.62 + 0.38 * a.stamina);
-    v *= 1 - 0.62 * this.groundDrag(a);
-    if (this.stage.iceAt && this.stage.iceAt(a.x, a.z)) v *= 0.92; // ice: surer to slide than to hurry
+    if (st.mudAreas || st.paddy) v *= 1 - 0.62 * this.groundDrag(a);
+    if (st.ice && st.iceAt(a.x, a.z)) v *= 0.92; // ice: surer to slide than to hurry
     if (a.swimming) v = 0.9;
     else if (a.climbing) v = Math.min(v, 1.1);
-    else if (this.stage.hasWater && this.stage.WL - a.y > 0.3) v *= 0.55;
-    if (this.stage.sloped && !a.swimming && !a.climbing) {
-      const sp = Math.hypot(a.vx, a.vz);
-      const h0 = sp > 0.3 ? this.stage.terrain(a.x, a.z) : 0;
-      // only on natural ground: not on walls, quays, bridges or ladders
-      if (sp > 0.3 && Math.abs(a.y - h0) < 0.5) {
-        // grade over the next 1.5 m (rise over run, + uphill)
-        const g = (this.stage.terrain(a.x + a.vx / sp * 1.5, a.z + a.vz / sp * 1.5) - h0) / 1.5;
-        // uphill is slow going, a gentle downhill a little quicker
-        if (this.stage.hilly) v *= clamp(1 - 0.9 * g, 0.7, 1.12);
-        // steep ground: men pick their way down (or scramble up) at a walking pace or slower;
-        // about 1 m/s at 30 degrees, 0.5 m/s at 40, a crawl on a cliff face. Animals are worse at it.
-        const ag = Math.abs(g);
-        if (ag > 0.3) {
-          const k = a.kind === K_INF ? 1 : a.kind === K_DOG ? 0.8 : 0.45;
-          v = Math.min(v, Math.max(0.15, k * (g > 0 ? 0.8 : 1) * (0.58 / ag) * (0.58 / ag)));
+    else if (st.hasWater && st.WL - a.y > 0.3) v *= 0.55;
+    if (st.sloped && !a.swimming && !a.climbing) {
+      const sp2 = a.vx * a.vx + a.vz * a.vz;
+      if (sp2 > 0.09) {
+        const h0 = st.terrain(a.x, a.z);
+        // only on natural ground: not on walls, quays, bridges or ladders
+        if (Math.abs(a.y - h0) < 0.5) {
+          const sp = Math.sqrt(sp2);
+          // grade over the next 1.5 m (rise over run, + uphill)
+          const g = (st.terrain(a.x + a.vx / sp * 1.5, a.z + a.vz / sp * 1.5) - h0) / 1.5;
+          // uphill is slow going, a gentle downhill a little quicker
+          if (st.hilly) v *= clamp(1 - 0.9 * g, 0.7, 1.12);
+          // steep ground: men pick their way down (or scramble up) at a walking pace or slower;
+          // about 1 m/s at 30 degrees, 0.5 m/s at 40, a crawl on a cliff face. Animals are worse at it.
+          const ag = g < 0 ? -g : g;
+          if (ag > 0.3) {
+            const k = a.kind === K_INF ? 1 : a.kind === K_DOG ? 0.8 : 0.45;
+            const s = 0.58 / ag;
+            v = Math.min(v, Math.max(0.15, k * (g > 0 ? 0.8 : 1) * s * s));
+          }
         }
       }
     }
@@ -351,26 +366,40 @@ export class World {
     a.prevX = a.x; a.prevZ = a.z; a.prevY = a.y;
     if (a.state === S_GETUP) { a.vx *= 0.8; a.vz *= 0.8; return; }
     let dvx = a.dvx, dvz = a.dvz;
-    const lim = this.maxSpeed(a);
-    const dl = Math.hypot(dvx, dvz);
-    if (dl > lim) { dvx *= lim / dl; dvz *= lim / dl; }
-    let ax = dvx - a.vx, az = dvz - a.vz;
-    const ice = this.stage.iceAt && this.stage.iceAt(a.x, a.z);
-    const l = Math.hypot(ax, az), maxA = (a.kind === K_DOG ? 14 : 9) * (ice ? 0.55 : 1) * dt;
-    if (l > maxA) { ax *= maxA / l; az *= maxA / l; }
-    a.vx += ax; a.vz += az;
-    if (this.stage.stakes.length && ((a.id + this.stepN) & 3) === 0) {
-      const S = this.stakesNear(a.x, a.z, this.stakeTmp);
-      for (const s of S) if (Math.hypot(s.x - a.x, s.z - a.z) < 0.7) { a.vx *= 0.6; a.vz *= 0.6; break; }
+    const dl2 = dvx * dvx + dvz * dvz;
+    if (dl2 > 0) {
+      const lim = this.maxSpeed(a);
+      if (dl2 > lim * lim) { const dl = Math.hypot(dvx, dvz); if (dl > lim) { dvx *= lim / dl; dvz *= lim / dl; } }
     }
-    a.x += a.vx * dt; a.z += a.vz * dt;
+    let ax = dvx - a.vx, az = dvz - a.vz;
+    const st = this.stage;
+    const l2 = ax * ax + az * az;
+    if (l2 > 0) {
+      const ice = st.ice && st.iceAt(a.x, a.z);
+      const maxA = (a.kind === K_DOG ? 14 : 9) * (ice ? 0.55 : 1) * dt;
+      if (l2 > maxA * maxA) { const l = Math.hypot(ax, az); if (l > maxA) { ax *= maxA / l; az *= maxA / l; } }
+      a.vx += ax; a.vz += az;
+    }
+    if (st.stakes.length && ((a.id + this.stepN) & 3) === 0) {
+      const S = this.stakesNear(a.x, a.z, this.stakeTmp);
+      for (let i = 0; i < S.length; i++) {
+        const s = S[i], sdx = s.x - a.x, sdz = s.z - a.z;
+        if (sdx * sdx + sdz * sdz < 0.5 && Math.hypot(sdx, sdz) < 0.7) { a.vx *= 0.6; a.vz *= 0.6; break; }
+      }
+    }
+    const vx = a.vx, vz = a.vz;
+    if (vx !== 0 || vz !== 0) {
+      a.x += vx * dt; a.z += vz * dt;
+    }
     this.constrain(a, true, dt);
-    const sp = Math.hypot(a.vx, a.vz);
+    const sp2 = a.vx * a.vx + a.vz * a.vz;
     let h = a.faceH;
-    if (a.climbing) h = this.stage.ladderHeadingAt(a.x, a.z); // face the wall the ladder leans on
-    if (h !== h) h = sp > 0.5 ? Math.atan2(a.vx, a.vz) : a.heading;
-    const rate = (a.kind === K_DOG ? 9 : sp > 4 ? 4 : 7) * dt;
-    a.heading = wrapAngle(a.heading + clamp(wrapAngle(h - a.heading), -rate, rate));
+    if (a.climbing) h = st.ladderHeadingAt(a.x, a.z); // face the wall the ladder leans on
+    if (h !== h) h = sp2 > 0.25 ? Math.atan2(a.vx, a.vz) : a.heading;
+    if (h !== a.heading) {
+      const rate = (a.kind === K_DOG ? 9 : sp2 > 16 ? 4 : 7) * dt;
+      a.heading = wrapAngle(a.heading + clamp(wrapAngle(h - a.heading), -rate, rate));
+    }
   }
   moveMount(a, dt) {
     a.prevX = a.x; a.prevZ = a.z; a.prevY = a.y;
@@ -400,8 +429,14 @@ export class World {
   constrain(a, voluntary, dt) {
     const st = this.stage;
     let f;
-    if (!voluntary && a.floorStep === this.stepN && a.floorVersion === st.version && a.floorX === a.x && a.floorZ === a.z) f = a.floorY;
-    else f = st.floorAt(a.x, a.z);
+    if (!voluntary && a.floorStep === this.stepN && a.floorVersion === st.version && a.floorX === a.x && a.floorZ === a.z) {
+      f = a.floorY;
+      // If collision did not move the agent, voluntary pass already validated floor/climb/drop;
+      // only swimming damage or sloped descent clamping still needs to run.
+      if (!a.swimming && (!st.sloped || a.prevY <= f) && a.y === f) return;
+    } else {
+      f = st.floorAt(a.x, a.z);
+    }
     const inf = a.kind === K_INF;
     const lad = inf && st.flags && ((st.flagAt(a.x, a.z) & F_LADDER) || (st.flagAt(a.prevX, a.prevZ) & F_LADDER));
     const lim = inf ? (lad ? 1.5 : 0.8) : a.kind === K_DOG ? 0.8 : 0.5;
@@ -524,26 +559,48 @@ export class World {
     }
     if (a.state !== S_ALIVE) { a.yOff = 0; return; }
     if (a.yOff) a.yOff = approach(a.yOff, 0, dt * 4);
-    const sp = Math.hypot(a.vx, a.vz);
-    const s = Math.sin(a.heading), c = Math.cos(a.heading);
+    const vx = a.vx, vz = a.vz;
+    let sp = 0;
+    if (vx !== 0 || vz !== 0) {
+      sp = Math.sqrt(vx * vx + vz * vz);
+      const h = a.heading;
+      let s, c;
+      if (h === a._hh) { s = a._sh; c = a._ch; }
+      else { a._hh = h; s = a._sh = Math.sin(h); c = a._ch = Math.cos(h); }
+      st.vx = -vx * c + vz * s;
+      st.vz = vx * s + vz * c;
+    } else {
+      st.vx = 0; st.vz = 0;
+    }
     st.speed = sp;
-    st.vx = -a.vx * c + a.vz * s;
-    st.vz = a.vx * s + a.vz * c;
-    st.run = approach(st.run, clamp((sp - 2.4) / 2.6, 0, 1), dt * 3);
-    const reach = WEAPONS[a.weapon].reach + 3.5;
-    st.combat = approach(st.combat, a.target && a.tdist < reach && !a.swimming ? 1 : 0, dt * 2.5);
-    st.raise = approach(st.raise, a.cryT > 0 && st.action === ACT_NONE ? 1 : 0, dt * 4);
-    const braceW = a.weapon === W_SPEAR || a.weapon === W_PIKE;
-    st.brace = approach(st.brace, a.reg.brace && !a.target && braceW ? 1 : 0, dt * 2);
-    st.climb = approach(st.climb, a.climbing ? 1 : 0, dt * 5);
-    if (a.climbing) st.climbPh += dt * 7;
-    st.swim = approach(st.swim, a.swimming ? 1 : 0, dt * 4);
-    st.carry = approach(st.carry, a.carry || a.load && st.action !== ACT_WORK ? 1 : 0, dt * 3);
-    st.hideW = !!a.carry || !!a.load && st.action !== ACT_WORK;
-    if (sp > 3.5) a.stamina -= dt * 0.03 * (1.45 - a.stats.vit / 110);
-    else if (sp < 0.4 && !a.target) a.stamina += dt * 0.035;
-    else a.stamina += dt * 0.006;
-    a.stamina = clamp(a.stamina, 0, 1);
+    const runTgt = sp <= 2.4 ? 0 : sp >= 5.0 ? 1 : (sp - 2.4) / 2.6;
+    if (st.run !== runTgt) st.run = approach(st.run, runTgt, dt * 3);
+    const combatTgt = a.target && !a.swimming && a.tdist < WEAPONS[a.weapon].reach + 3.5 ? 1 : 0;
+    if (st.combat !== combatTgt) st.combat = approach(st.combat, combatTgt, dt * 2.5);
+    const raiseTgt = a.cryT > 0 && st.action === ACT_NONE ? 1 : 0;
+    if (st.raise !== raiseTgt) st.raise = approach(st.raise, raiseTgt, dt * 4);
+    const braceTgt = a.reg.brace && !a.target && (a.weapon === W_SPEAR || a.weapon === W_PIKE) ? 1 : 0;
+    if (st.brace !== braceTgt) st.brace = approach(st.brace, braceTgt, dt * 2);
+    if (a.climbing) {
+      if (st.climb !== 1) st.climb = approach(st.climb, 1, dt * 5);
+      st.climbPh += dt * 7;
+    } else if (st.climb !== 0) {
+      st.climb = approach(st.climb, 0, dt * 5);
+    }
+    if (a.swimming) {
+      if (st.swim !== 1) st.swim = approach(st.swim, 1, dt * 4);
+    } else if (st.swim !== 0) {
+      st.swim = approach(st.swim, 0, dt * 4);
+    }
+    const carryOn = a.carry || a.load && st.action !== ACT_WORK;
+    const carryTgt = carryOn ? 1 : 0;
+    if (st.carry !== carryTgt) st.carry = approach(st.carry, carryTgt, dt * 3);
+    st.hideW = !!carryOn;
+    let sta = a.stamina;
+    if (sp > 3.5) sta -= dt * 0.03 * (1.45 - a.stats.vit / 110);
+    else if (sp < 0.4 && !a.target) sta += dt * 0.035;
+    else sta += dt * 0.006;
+    a.stamina = sta < 0 ? 0 : sta > 1 ? 1 : sta;
     const act = st.action;
     if (st.tick(dt)) AI.actionEvent(this, a, act);
   }
@@ -608,30 +665,108 @@ export class World {
   collide() {
     const A = this.agents, q = this.qbuf, g = this.grid;
     g.refreshPositions(A);
+    const starts = g.cellStart, counts = g.cellCount, size = g.size, half = g.half, invCell = g.invCell, maxC = size - 1;
+    let items = g.cellItems;
+    let gx = g.x, gy = g.y, gz = g.z, gRad = g.radius, gExt = g.extent, gTeam = g.team, gKind = g.kind;
     for (let i = 0; i < A.length; i++) {
       const a = A[i];
       if (a.state !== S_ALIVE && a.state !== S_GETUP) continue;
-      const big = a.kind !== K_INF && a.kind !== K_DOG;
-      const R = big ? a.radius + a.ext + 3.8 : 1.15;
-      const n = this.query(a.x, a.z, R);
-      for (let k = 0; k < n; k++) {
-        const j = q[k];
-        if (j === i) continue;
-        const b = A[j];
-        const bBig = b.kind !== K_INF && b.kind !== K_DOG;
-        if (!big && bBig) continue;
-        if (big === bBig && j < i) continue;
-        // Conservative double-precision broad phase; the original solver and
-        // shared query-buffer visitation (including nested queries) stay intact.
-        if (Math.abs(a.y - g.y[j]) > 1.6000001) continue;
-        const dx = g.x[j] - a.x, dz = g.z[j] - a.z;
-        let bound = a.radius + g.radius[j] + a.ext + g.extent[j] + 1e-7;
-        if (a.team === b.team) bound += big && bBig ? 0.9 : big || bBig ? 0.35 : a.kind === K_INF && b.kind === K_INF ? 0.4 : 0.2;
-        if (dx * dx + dz * dz >= bound * bound) continue;
-        this.resolvePair(a, b);
-        g.x[i] = a.x; g.y[i] = a.y; g.z[i] = a.z;
-        g.x[j] = b.x; g.y[j] = b.y; g.z[j] = b.z;
-        if (a.state !== S_ALIVE && a.state !== S_GETUP) break;
+      const ak = a.kind;
+      const big = ak !== K_INF && ak !== K_DOG;
+      let ax = a.x, ay = a.y, az = a.z;
+      const ar = a.radius, aext = a.ext, ateam = a.team;
+      const baseB = ar + aext + 1e-7;
+      if (!big) {
+        // Direct grid iteration for infantry/dogs (95%+ of agents): avoids copying into qbuf
+        // and breaks early once descending cell indices drop to <= i. If a rare high-speed
+        // impact triggers a nested query (moraleEvent), fall back to the shared qbuf remainder.
+        const R = 1.15;
+        let x0 = (ax - R + half) * invCell; x0 = x0 <= 0 ? 0 : x0 >= size ? maxC : x0 | 0;
+        let x1 = (ax + R + half) * invCell; x1 = x1 <= 0 ? 0 : x1 >= size ? maxC : x1 | 0;
+        let z0 = (az - R + half) * invCell; z0 = z0 <= 0 ? 0 : z0 >= size ? maxC : z0 | 0;
+        let z1 = (az + R + half) * invCell; z1 = z1 <= 0 ? 0 : z1 >= size ? maxC : z1 | 0;
+        let alive = true, visited = 0, nested = false;
+        const seq = g.querySeq;
+        for (let cz = z0; cz <= z1 && alive && !nested; cz++) {
+          const row = cz * size;
+          for (let cx = x0; cx <= x1 && alive && !nested; cx++) {
+            const c = row + cx;
+            const cnt = counts[c];
+            if (cnt === 0) continue;
+            const s = starts[c], end = s + cnt;
+            for (let k = s; k < end; k++) {
+              const j = items[k];
+              if (j <= i) { visited += end - k; break; }
+              visited++;
+              const bk = gKind[j];
+              if (bk !== K_INF && bk !== K_DOG) continue;
+              const dy = ay - gy[j];
+              if (dy > 1.6000001 || dy < -1.6000001) continue;
+              const dx = gx[j] - ax, dz = gz[j] - az;
+              let bound = baseB + gRad[j];
+              if (ateam === gTeam[j]) bound += ak === K_INF && bk === K_INF ? 0.4 : 0.2;
+              if (dx * dx + dz * dz >= bound * bound) continue;
+              const b = A[j];
+              this.resolvePair(a, b);
+              if (g.x !== gx) { gx = g.x; gy = g.y; gz = g.z; gRad = g.radius; gExt = g.extent; gTeam = g.team; gKind = g.kind; items = g.cellItems; }
+              ax = a.x; ay = a.y; az = a.z;
+              gx[i] = ax; gy[i] = ay; gz[i] = az;
+              gx[j] = b.x; gy[j] = b.y; gz[j] = b.z;
+              if (a.state !== S_ALIVE && a.state !== S_GETUP) { alive = false; break; }
+              if (g.querySeq !== seq) { nested = true; break; }
+            }
+          }
+        }
+        if (nested && alive) {
+          let total = 0;
+          for (let cz = z0; cz <= z1; cz++) {
+            const row = cz * size;
+            for (let cx = x0; cx <= x1; cx++) total += counts[row + cx];
+          }
+          if (total > q.length) total = q.length;
+          for (let k = visited; k < total; k++) {
+            const j = q[k];
+            if (j <= i) continue;
+            const bk = gKind[j];
+            if (bk !== K_INF && bk !== K_DOG) continue;
+            const dy = ay - gy[j];
+            if (dy > 1.6000001 || dy < -1.6000001) continue;
+            const dx = gx[j] - ax, dz = gz[j] - az;
+            let bound = baseB + gRad[j];
+            if (ateam === gTeam[j]) bound += ak === K_INF && bk === K_INF ? 0.4 : 0.2;
+            if (dx * dx + dz * dz >= bound * bound) continue;
+            const b = A[j];
+            this.resolvePair(a, b);
+            if (g.x !== gx) { gx = g.x; gy = g.y; gz = g.z; gRad = g.radius; gExt = g.extent; gTeam = g.team; gKind = g.kind; items = g.cellItems; }
+            ax = a.x; ay = a.y; az = a.z;
+            gx[i] = ax; gy[i] = ay; gz[i] = az;
+            gx[j] = b.x; gy[j] = b.y; gz[j] = b.z;
+            if (a.state !== S_ALIVE && a.state !== S_GETUP) break;
+          }
+        }
+      } else {
+        const R = ar + aext + 3.8;
+        const n = g.query(ax, az, R);
+        for (let k = 0; k < n; k++) {
+          const j = q[k];
+          if (j === i) continue;
+          const bk = gKind[j];
+          const bBig = bk !== K_INF && bk !== K_DOG;
+          if (bBig && j < i) continue;
+          const dy = ay - gy[j];
+          if (dy > 1.6000001 || dy < -1.6000001) continue;
+          const dx = gx[j] - ax, dz = gz[j] - az;
+          let bound = baseB + gRad[j] + gExt[j];
+          if (ateam === gTeam[j]) bound += bBig ? 0.9 : 0.35;
+          if (dx * dx + dz * dz >= bound * bound) continue;
+          const b = A[j];
+          this.resolvePair(a, b);
+          if (g.x !== gx) { gx = g.x; gy = g.y; gz = g.z; gRad = g.radius; gExt = g.extent; gTeam = g.team; gKind = g.kind; items = g.cellItems; }
+          ax = a.x; ay = a.y; az = a.z;
+          gx[i] = ax; gy[i] = ay; gz[i] = az;
+          gx[j] = b.x; gy[j] = b.y; gz[j] = b.z;
+          if (a.state !== S_ALIVE && a.state !== S_GETUP) break;
+        }
       }
     }
   }

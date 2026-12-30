@@ -50,54 +50,78 @@ export class SegPool {
     this.mesh = mesh;
     this.m = mesh.instanceMatrix.array;
     this.c = mesh.instanceColor.array;
+    // Pre-initialize constant affine 4th row [0, 0, 0, 1] once; seg()/disc() never touch those slots.
+    const m = this.m;
+    for (let i = 15, end = cap * 16; i < end; i += 16) m[i] = 1;
     this.cap = cap;
     this.n = 0;
     this.dirtyFrom = 0; // for append-only (static) pools
+    this.crownKinds = null;
   }
   reset() { this.n = 0; this.dirtyFrom = 0; }
 
   // Segment from A to B. (sx,sy,sz) = side reference, w = width along side,
   // d = depth along (side x axis). col = [r,g,b].
   seg(ax, ay, az, bx, by, bz, sx, sy, sz, w, d, col) {
-    if (this.n >= this.cap) return;
+    const n = this.n;
+    if (n >= this.cap) return;
     let yx = bx - ax, yy = by - ay, yz = bz - az;
     let L = Math.sqrt(yx * yx + yy * yy + yz * yz);
     if (L < 1e-6) { yx = 0; yy = 1e-4; yz = 0; L = 1e-4; }
-    const ux = yx / L, uy = yy / L, uz = yz / L;
+    const invL = 1 / L;
+    const ux = yx * invL, uy = yy * invL, uz = yz * invL;
     let dp = sx * ux + sy * uy + sz * uz;
     let xx = sx - ux * dp, xy = sy - uy * dp, xz = sz - uz * dp;
     let xl = Math.sqrt(xx * xx + xy * xy + xz * xz);
     if (xl < 1e-4) {
       // side vector parallel to the axis: pick any perpendicular
-      if (Math.abs(uy) < 0.9) { sx = 0; sy = 1; sz = 0; } else { sx = 1; sy = 0; sz = 0; }
+      if (uy < 0.9 && uy > -0.9) { sx = 0; sy = 1; sz = 0; } else { sx = 1; sy = 0; sz = 0; }
       dp = sx * ux + sy * uy + sz * uz;
       xx = sx - ux * dp; xy = sy - uy * dp; xz = sz - uz * dp;
       xl = Math.sqrt(xx * xx + xy * xy + xz * xz);
     }
-    xx /= xl; xy /= xl; xz /= xl;
+    const invXl = 1 / xl;
+    const xw = w * invXl, zd = d * invXl;
     const zx = xy * uz - xz * uy, zy = xz * ux - xx * uz, zz = xx * uy - xy * ux;
-    if (this.crownKinds) this.crownKinds[this.n] = 0;
-    const m = this.m, o = this.n * 16;
-    m[o] = xx * w; m[o + 1] = xy * w; m[o + 2] = xz * w; m[o + 3] = 0;
-    m[o + 4] = yx; m[o + 5] = yy; m[o + 6] = yz; m[o + 7] = 0;
-    m[o + 8] = zx * d; m[o + 9] = zy * d; m[o + 10] = zz * d; m[o + 11] = 0;
-    m[o + 12] = ax; m[o + 13] = ay; m[o + 14] = az; m[o + 15] = 1;
-    const c = this.c, k = this.n * 3;
+    if (this.crownKinds !== null) this.crownKinds[n] = 0;
+    const m = this.m, o = n << 4;
+    m[o] = xx * xw; m[o + 1] = xy * xw; m[o + 2] = xz * xw;
+    m[o + 4] = yx; m[o + 5] = yy; m[o + 6] = yz;
+    m[o + 8] = zx * zd; m[o + 9] = zy * zd; m[o + 10] = zz * zd;
+    m[o + 12] = ax; m[o + 13] = ay; m[o + 14] = az;
+    const c = this.c, k = n * 3;
     c[k] = col[0]; c[k + 1] = col[1]; c[k + 2] = col[2];
-    this.n++;
+    this.n = n + 1;
+  }
+
+  // Fast upright yaw-aligned segment from (ax, ay, az) rising vertically by h;
+  // rx = -cos(heading), rz = sin(heading), fx = sin(heading), fz = cos(heading).
+  segUp(ax, ay, az, h, rx, rz, fx, fz, w, d, col) {
+    const n = this.n;
+    if (n >= this.cap) return;
+    if (this.crownKinds !== null) this.crownKinds[n] = 0;
+    const m = this.m, o = n << 4;
+    m[o] = rx * w; m[o + 1] = 0; m[o + 2] = rz * w;
+    m[o + 4] = 0; m[o + 5] = h; m[o + 6] = 0;
+    m[o + 8] = -fx * d; m[o + 9] = 0; m[o + 10] = -fz * d;
+    m[o + 12] = ax; m[o + 13] = ay; m[o + 14] = az;
+    const c = this.c, k = n * 3;
+    c[k] = col[0]; c[k + 1] = col[1]; c[k + 2] = col[2];
+    this.n = n + 1;
   }
 
   // flat disc on the ground (blob shadows, selection markers)
   disc(x, y, z, rx, rz, cosA, sinA, col) {
-    if (this.n >= this.cap) return;
-    const m = this.m, o = this.n * 16;
-    m[o] = cosA * rx; m[o + 1] = 0; m[o + 2] = -sinA * rx; m[o + 3] = 0;
-    m[o + 4] = 0; m[o + 5] = 1; m[o + 6] = 0; m[o + 7] = 0;
-    m[o + 8] = sinA * rz; m[o + 9] = 0; m[o + 10] = cosA * rz; m[o + 11] = 0;
-    m[o + 12] = x; m[o + 13] = y; m[o + 14] = z; m[o + 15] = 1;
-    const c = this.c, k = this.n * 3;
+    const n = this.n;
+    if (n >= this.cap) return;
+    const m = this.m, o = n << 4;
+    m[o] = cosA * rx; m[o + 1] = 0; m[o + 2] = -sinA * rx;
+    m[o + 4] = 0; m[o + 5] = 1; m[o + 6] = 0;
+    m[o + 8] = sinA * rz; m[o + 9] = 0; m[o + 10] = cosA * rz;
+    m[o + 12] = x; m[o + 13] = y; m[o + 14] = z;
+    const c = this.c, k = n * 3;
     c[k] = col[0]; c[k + 1] = col[1]; c[k + 2] = col[2];
-    this.n++;
+    this.n = n + 1;
   }
 
   flush() {
@@ -168,27 +192,31 @@ export class SegmentSet {
       const base = headGeometry(profile), geo = new THREE.BufferGeometry();
       for (const [name, attribute] of Object.entries(base.attributes)) geo.setAttribute(name, attribute);
       geo.boundingSphere = base.boundingSphere;
-      geo.setAttribute('headSkin', new THREE.InstancedBufferAttribute(new Float32Array(this.headCap * 3), 3));
-      geo.setAttribute('headBeard', new THREE.InstancedBufferAttribute(new Float32Array(this.headCap * 4), 4));
-      geo.setAttribute('headCrest', new THREE.InstancedBufferAttribute(new Float32Array(this.headCap * 4), 4));
-      geo.setAttribute('headCrestScale', new THREE.InstancedBufferAttribute(new Float32Array(this.headCap), 1));
+      const skinArr = new Float32Array(this.headCap * 3);
+      const beardArr = new Float32Array(this.headCap * 4);
+      const crestArr = new Float32Array(this.headCap * 4);
+      const scaleArr = new Float32Array(this.headCap);
+      geo.setAttribute('headSkin', new THREE.InstancedBufferAttribute(skinArr, 3));
+      geo.setAttribute('headBeard', new THREE.InstancedBufferAttribute(beardArr, 4));
+      geo.setAttribute('headCrest', new THREE.InstancedBufferAttribute(crestArr, 4));
+      geo.setAttribute('headCrestScale', new THREE.InstancedBufferAttribute(scaleArr, 1));
       p = new SegPool(this.headScene, geo, this.headMat, this.headCap);
       p.extraAttributes = ['headSkin','headBeard','headCrest','headCrestScale'];
+      p._skin = skinArr; p._beard = beardArr; p._crest = crestArr; p._scale = scaleArr;
       for (const name of p.extraAttributes) geo.getAttribute(name).setUsage(THREE.DynamicDrawUsage);
       this.headPools.set(profile, p); this.pools.push(p);
     }
-    if (p.n >= p.cap) return;
-    const skin = p.mesh.geometry.getAttribute('headSkin');
-    skin.array.set(L.skin, p.n * 3);
-    const beard = p.mesh.geometry.getAttribute('headBeard');
-    beard.array.set(L.beardCol || L.hairCol || L.skin, p.n * 4);
-    beard.array[p.n * 4 + 3] = L.beard ? 1 : 0;
-    const crest = p.mesh.geometry.getAttribute('headCrest');
-    crest.array.set(L.crest || L.shield || L.hairCol, p.n * 4);
-    crest.array[p.n * 4 + 3] = L.crest ? L.bigCrest ? .28 : .12 : 0;
-    const scale = p.mesh.geometry.getAttribute('headCrestScale');
-    scale.array[p.n] = (L.crestScale || 1) * (L.bigCrest ? 1.15 : .95);
-    p.seg(x, y, z, x + ux, y + uy, z + uz, rx, ry, rz, 1, 1, L.helmCol || L.skin);
+    const n = p.n;
+    if (n >= p.cap) return;
+    const n3 = n * 3, n4 = n << 2;
+    const skin = L.skin;
+    const sa = p._skin; sa[n3] = skin[0]; sa[n3 + 1] = skin[1]; sa[n3 + 2] = skin[2];
+    const bc = L.beardCol || L.hairCol || skin;
+    const ba = p._beard; ba[n4] = bc[0]; ba[n4 + 1] = bc[1]; ba[n4 + 2] = bc[2]; ba[n4 + 3] = L.beard ? 1 : 0;
+    const cc = L.crest || L.shield || L.hairCol;
+    const ca = p._crest; ca[n4] = cc[0]; ca[n4 + 1] = cc[1]; ca[n4 + 2] = cc[2]; ca[n4 + 3] = L.crest ? L.bigCrest ? .28 : .12 : 0;
+    p._scale[n] = (L.crestScale || 1) * (L.bigCrest ? 1.15 : .95);
+    p.seg(x, y, z, x + ux, y + uy, z + uz, rx, ry, rz, 1, 1, L.helmCol || skin);
   }
   reset() { for (const p of this.pools) p.reset(); }
   flush() { for (const p of this.pools) p.flush(); }

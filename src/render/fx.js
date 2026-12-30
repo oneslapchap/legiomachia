@@ -21,6 +21,7 @@ export class FX {
     this.gPos = new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage);
     this.gCol = new THREE.BufferAttribute(this.col, 4).setUsage(THREE.DynamicDrawUsage);
     this.gSize = new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage);
+    this._attrs = [this.gPos, this.gCol, this.gSize];
     g.setAttribute('position', this.gPos);
     g.setAttribute('color', this.gCol);
     g.setAttribute('size', this.gSize);
@@ -149,7 +150,9 @@ export class FX {
     // a stretch that wraps round the ring's end falls back to the whole buffer
     const wraps = this.tail + this.used > CAP, from = wraps ? 0 : this.tail, n = wraps ? CAP : this.used;
     this.geo.setDrawRange(from, n);
-    for (const at of [this.gPos, this.gCol, this.gSize]) {
+    const attrs = this._attrs;
+    for (let i = 0; i < 3; i++) {
+      const at = attrs[i];
       at.clearUpdateRanges(); at.addUpdateRange(from * at.itemSize, n * at.itemSize);
       at.needsUpdate = true;
     }

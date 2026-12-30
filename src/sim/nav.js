@@ -4,11 +4,13 @@ import { F_LADDER, F_HOUSE } from './stage.js';
 
 const DEEP = 1, SHALLOW = 2, LADDER = 4;
 const SQ2 = Math.SQRT2;
+const DX = new Int8Array([-1, 0, 1, -1, 1, -1, 0, 1]);
+const DZ = new Int8Array([-1, -1, -1, 0, 0, 1, 1, 1]);
 
 export class Nav {
   constructor(stage) {
     this.stage = stage;
-    this.cell = 2; this.half = 500;
+    this.cell = 2; this.invCell = 0.5; this.half = 500;
     this.N = (this.half * 2) / this.cell;
     const n = this.N * this.N;
     this.H = new Float32Array(n);
@@ -31,10 +33,9 @@ export class Nav {
     stage.listeners.push((x0, z0, x1, z1) => this.update(x0, z0, x1, z1));
   }
   cellOf(x, z) {
-    const N = this.N;
-    let cx = Math.floor((x + this.half) / this.cell), cz = Math.floor((z + this.half) / this.cell);
-    if (cx < 0) cx = 0; else if (cx >= N) cx = N - 1;
-    if (cz < 0) cz = 0; else if (cz >= N) cz = N - 1;
+    const N = this.N, half = this.half, inv = this.invCell;
+    let cx = (x + half) * inv; cx = cx <= 0 ? 0 : cx >= N ? N - 1 : cx | 0;
+    let cz = (z + half) * inv; cz = cz <= 0 ? 0 : cz >= N ? N - 1 : cz | 0;
     return cz * N + cx;
   }
   center(c, out) {
@@ -176,12 +177,27 @@ export class Nav {
     if (this.trivial) return true;
     const dx = x1 - x0, dz = z1 - z0, L = Math.sqrt(dx * dx + dz * dz);
     const n = Math.ceil(L / 0.9);
-    let c = this.cellOf(x0, z0);
+    const N = this.N, half = this.half, inv = this.invCell, maxC = N - 1;
+    const H = this.H, F = this.F, baseLim = cls === 0 ? 1.05 : 0.6;
+    let cx = (x0 + half) * inv; cx = cx <= 0 ? 0 : cx >= N ? maxC : cx | 0;
+    let cz = (z0 + half) * inv; cz = cz <= 0 ? 0 : cz >= N ? maxC : cz | 0;
+    let c = cz * N + cx;
+    const invN = n > 0 ? 1 / n : 0;
+    const stepX = dx * invN, stepZ = dz * invN;
+    let px = x0, pz = z0;
     for (let i = 1; i <= n; i++) {
-      const t = i / n;
-      const c2 = this.cellOf(x0 + dx * t, z0 + dz * t);
+      px += stepX; pz += stepZ;
+      cx = (px + half) * inv; cx = cx <= 0 ? 0 : cx >= N ? maxC : cx | 0;
+      cz = (pz + half) * inv; cz = cz <= 0 ? 0 : cz >= N ? maxC : cz | 0;
+      const c2 = cz * N + cx;
       if (c2 !== c) {
-        if (!this.stepOK(c, c2, cls)) return false;
+        const f2 = F[c2];
+        if (f2 & DEEP) return false;
+        const f = F[c] | f2;
+        if (cls === 1 && (f & LADDER)) return false;
+        const lim = f & LADDER ? 3.8 : baseLim;
+        const d = H[c2] - H[c];
+        if (d > lim || d < -lim) return false;
         c = c2;
       }
     }
@@ -206,78 +222,104 @@ export class Nav {
   // A* over the grid. Returns an array of {x,z} waypoints (smoothed) or null.
   findPath(x0, z0, x1, z1, cls, maxExpand = 90000) {
     if (this.trivial || this.raycast(x0, z0, x1, z1, cls)) return [{ x: x1, z: z1 }];
-    const N = this.N, H = this.H, F = this.F;
+    const N = this.N, H = this.H, F = this.F, cell = this.cell, cellSQ2 = cell * SQ2, sq2m1 = SQ2 - 1;
     const s = this.nearestOpen(this.cellOf(x0, z0), cls);
     const goal = this.nearestOpen(this.cellOf(x1, z1), cls);
     if (this.compOf(s, cls) !== this.comp[cls][goal] || !this.comp[cls][goal]) return null;
-    const gx = goal % N, gz = Math.floor(goal / N);
+    const gz = (goal / N) | 0, gx = goal - gz * N;
     const id = ++this.search;
     const g = this.g, par = this.par, stamp = this.stamp, closed = this.closed;
     let hn = 0;
-    const hN = this.heapN, hK = this.heapK;
-    const push = (node, k) => {
-      if (hn >= hN.length) return;
-      let i = hn++;
-      while (i > 0) {
-        const p = (i - 1) >> 1;
-        if (hK[p] <= k) break;
-        hN[i] = hN[p]; hK[i] = hK[p]; i = p;
-      }
-      hN[i] = node; hK[i] = k;
-    };
-    const pop = () => {
-      const top = hN[0];
-      const ln = hN[--hn], lk = hK[hn];
-      let i = 0;
-      for (;;) {
-        let l = i * 2 + 1;
-        if (l >= hn) break;
-        if (l + 1 < hn && hK[l + 1] < hK[l]) l++;
-        if (hK[l] >= lk) break;
-        hN[i] = hN[l]; hK[i] = hK[l]; i = l;
-      }
-      hN[i] = ln; hK[i] = lk;
-      return top;
-    };
-    const heur = c => {
-      const dx = Math.abs(c % N - gx), dz = Math.abs(Math.floor(c / N) - gz);
-      return (Math.max(dx, dz) + (SQ2 - 1) * Math.min(dx, dz)) * this.cell;
-    };
+    const hN = this.heapN, hK = this.heapK, hCap = hN.length;
+    const baseLim = cls === 0 ? 1.05 : 0.6;
     stamp[s] = id; g[s] = 0; par[s] = -1;
-    push(s, heur(s));
-    let found = false, exp = 0, best = s, bestH = heur(s);
+    {
+      const sz = (s / N) | 0, sx = s - sz * N;
+      const hdx = sx > gx ? sx - gx : gx - sx, hdz = sz > gz ? sz - gz : gz - sz;
+      hN[0] = s; hK[0] = (hdx > hdz ? hdx + sq2m1 * hdz : hdz + sq2m1 * hdx) * cell;
+      hn = 1;
+    }
+    let found = false, exp = 0;
     while (hn > 0 && exp < maxExpand) {
-      const c = pop();
+      // heap pop
+      const c = hN[0];
+      const ln = hN[--hn], lk = hK[hn];
+      if (hn > 0) {
+        let i = 0;
+        for (;;) {
+          let l = (i << 1) + 1;
+          if (l >= hn) break;
+          if (l + 1 < hn && hK[l + 1] < hK[l]) l++;
+          if (hK[l] >= lk) break;
+          hN[i] = hN[l]; hK[i] = hK[l]; i = l;
+        }
+        hN[i] = ln; hK[i] = lk;
+      }
       if (closed[c] === id) continue;
       closed[c] = id; exp++;
       if (c === goal) { found = true; break; }
-      const hc = heur(c);
-      if (hc < bestH) { bestH = hc; best = c; }
-      const cx = c % N, cz = Math.floor(c / N);
+      const cz = (c / N) | 0, cx = c - cz * N;
+      const hc = H[c], fc = F[c], gc = g[c];
       for (let k = 0; k < 8; k++) {
-        const dx = k < 3 ? k - 1 : k < 5 ? (k === 3 ? -1 : 1) : k - 6;
-        const dz = k < 3 ? -1 : k < 5 ? 0 : 1;
+        const dx = DX[k], dz = DZ[k];
         const nx = cx + dx, nz = cz + dz;
         if (nx < 0 || nz < 0 || nx >= N || nz >= N) continue;
         const n = nz * N + nx;
         if (closed[n] === id) continue;
-        if (!this.stepOK(c, n, cls)) continue;
+        const fn = F[n];
+        if (fn & DEEP) continue;
+        const f = fc | fn;
+        if (cls === 1 && (f & LADDER)) continue;
+        const lim = f & LADDER ? 3.8 : baseLim;
+        const dh = H[n] - hc;
+        if (dh > lim || dh < -lim) continue;
         const diag = dx !== 0 && dz !== 0;
-        if (diag && (!this.stepOK(c, cz * N + nx, cls) || !this.stepOK(c, nz * N + cx, cls))) continue;
-        let cost = diag ? this.cell * SQ2 : this.cell;
-        if (F[n] & SHALLOW) cost *= 2.5;
-        if (F[n] & LADDER) cost *= 2;
+        if (diag) {
+          const cA = cz * N + nx, fA = F[cA];
+          if (fA & DEEP) continue;
+          const fa = fc | fA;
+          if (cls === 1 && (fa & LADDER)) continue;
+          const limA = fa & LADDER ? 3.8 : baseLim;
+          const dA = H[cA] - hc;
+          if (dA > limA || dA < -limA) continue;
+          const cB = nz * N + cx, fB = F[cB];
+          if (fB & DEEP) continue;
+          const fb = fc | fB;
+          if (cls === 1 && (fb & LADDER)) continue;
+          const limB = fb & LADDER ? 3.8 : baseLim;
+          const dB = H[cB] - hc;
+          if (dB > limB || dB < -limB) continue;
+        }
+        const stepLen = diag ? cellSQ2 : cell;
+        let cost = stepLen;
+        const adh = dh < 0 ? -dh : dh;
+        if (fn & SHALLOW) cost *= 2.5;
+        if (fn & LADDER) cost *= 2;
         // steep ground is crossed at a crawl (World.maxSpeed): price it by time, so a longer gentle
         // way round wins when it gets the men there sooner
         else {
-          const gr = Math.abs(H[n] - H[c]) / (diag ? this.cell * SQ2 : this.cell);
-          if (gr > 0.3) cost *= Math.min(40, Math.max(1, 5 * (gr / 0.58) * (gr / 0.58)));
+          const gr = adh / stepLen;
+          if (gr > 0.3) {
+            const gq = gr / 0.58;
+            const mul = 5 * gq * gq;
+            cost *= mul > 40 ? 40 : mul < 1 ? 1 : mul;
+          }
         }
-        cost += Math.abs(H[n] - H[c]) * 0.5;
-        const ng = g[c] + cost;
+        cost += adh * 0.5;
+        const ng = gc + cost;
         if (stamp[n] !== id || ng < g[n]) {
           stamp[n] = id; g[n] = ng; par[n] = c;
-          push(n, ng + heur(n));
+          if (hn < hCap) {
+            const hdx = nx > gx ? nx - gx : gx - nx, hdz = nz > gz ? nz - gz : gz - nz;
+            const key = ng + (hdx > hdz ? hdx + sq2m1 * hdz : hdz + sq2m1 * hdx) * cell;
+            let i = hn++;
+            while (i > 0) {
+              const p = (i - 1) >> 1;
+              if (hK[p] <= key) break;
+              hN[i] = hN[p]; hK[i] = hK[p]; i = p;
+            }
+            hN[i] = n; hK[i] = key;
+          }
         }
       }
     }

@@ -29,74 +29,116 @@ export class Projectiles {
     this.type = new Uint8Array(CAP);
     this.team = new Int8Array(CAP);
     this.dmg = new Float32Array(CAP);
+    this.activeBits = new Uint32Array((CAP + 31) >>> 5);
+    this.activeCount = 0;
     this.head = 0;
     this.flying = 0;
   }
   spawn(x, y, z, vx, vy, vz, team, type = P_ARROW, dmgMul = 1) {
     const i = this.head;
     this.head = (this.head + 1) % CAP;
+    if (this.flag[i] === 0) {
+      this.activeCount++;
+      this.activeBits[i >>> 5] |= 1 << (i & 31);
+    }
     const j = i * 3;
     this.p[j] = x; this.p[j + 1] = y; this.p[j + 2] = z;
     this.v[j] = vx; this.v[j + 1] = vy; this.v[j + 2] = vz;
     this.age[i] = 0; this.flag[i] = 1; this.team[i] = team; this.type[i] = type; this.dmg[i] = dmgMul;
   }
   step(dt, world) {
+    if (this.activeCount === 0) { this.flying = 0; return; }
     const p = this.p, v = this.v, f = this.flag, age = this.age;
+    const types = this.type, teams = this.team, dmgs = this.dmg;
+    const bits = this.activeBits;
     const WL = waterLevel();
     let flying = 0;
-    for (let i = 0; i < CAP; i++) {
-      if (f[i] === 0) continue;
-      age[i] += dt;
-      if (f[i] === 2) { if (age[i] > STUCK_LIFE) f[i] = 0; continue; }
-      flying++;
-      const j = i * 3, ty = this.type[i];
-      v[j + 1] -= 9.8 * dt;
-      const nx = p[j] + v[j] * dt, ny = p[j + 1] + v[j + 1] * dt, nz = p[j + 2] + v[j + 2] * dt;
-      const gy = groundHeight(nx, nz);
-      if (ny - gy < 5.5 && age[i] > 0.12) {
-        const heavy = bursts(ty), steps = heavy ? 1 : 3;
-        let hit = null;
-        for (let s = 1; s <= steps && !hit; s++) {
-          const t = s / steps;
-          const sx = p[j] + (nx - p[j]) * t, sy = p[j + 1] + (ny - p[j + 1]) * t, sz = p[j + 2] + (nz - p[j + 2]) * t;
-          hit = world.missileHit(sx, sy, sz, v[j], v[j + 1], v[j + 2], this.team[i], ty, this.dmg[i]);
+    for (let w = 0, wlen = bits.length; w < wlen; w++) {
+      let mask = bits[w];
+      if (mask === 0) continue;
+      const base = w << 5;
+      while (mask !== 0) {
+        const bit = mask & -mask;
+        const i = base + 31 - Math.clz32(bit);
+        mask ^= bit;
+        age[i] += dt;
+        if (f[i] === 2) {
+          if (age[i] > STUCK_LIFE) { f[i] = 0; bits[w] &= ~bit; this.activeCount--; }
+          continue;
         }
-        if (hit) { f[i] = 0; if (heavy) world.rockImpact(nx, ny, nz, v[j], v[j + 2], this.team[i], ty); if (PROJ[ty].ignite && world.fire && rand() < PROJ[ty].ignite) world.fire.ignite(nx, nz, 3.5); continue; }
-      }
-      p[j] = nx; p[j + 1] = ny; p[j + 2] = nz;
-      if (ny <= gy || ny < WL && bursts(ty)) {
-        p[j + 1] = Math.max(gy, Math.min(ny, WL)) + 0.05;
-        if (bursts(ty)) { world.rockImpact(nx, gy, nz, v[j], v[j + 2], this.team[i], ty); if (ty === P_POT) { f[i] = 0; continue; } f[i] = 2; age[i] = STUCK_LIFE - 20; v[j] = 0; v[j + 1] = 1; v[j + 2] = 0; continue; }
-        if (!PROJ[ty].stick || gy < WL - 0.3) { f[i] = 0; if (world.fx && gy < WL) world.fx.splash(nx, WL, nz, 3); continue; }
-        if (PROJ[ty].ignite && world.fire && rand() < PROJ[ty].ignite) world.fire.ignite(nx, nz, 3.5);
-        f[i] = 2; age[i] = 0;
-        // cosmeticRand: this gate only decides whether a dust puff is drawn;
-        // it never touches simulation state, so it stays off the seeded PRNG
-        if (world.fx && cosmeticRand() < 0.3) world.fx.dust(nx, gy + 0.1, nz, 0.4);
+        flying++;
+        const j = i * 3, ty = types[i];
+        v[j + 1] -= 9.8 * dt;
+        const nx = p[j] + v[j] * dt, ny = p[j + 1] + v[j + 1] * dt, nz = p[j + 2] + v[j + 2] * dt;
+        const gy = groundHeight(nx, nz);
+        if (ny - gy < 5.5 && age[i] > 0.12) {
+          const heavy = bursts(ty), steps = heavy ? 1 : 3;
+          let hit = null;
+          for (let s = 1; s <= steps && !hit; s++) {
+            const t = s / steps;
+            const sx = p[j] + (nx - p[j]) * t, sy = p[j + 1] + (ny - p[j + 1]) * t, sz = p[j + 2] + (nz - p[j + 2]) * t;
+            hit = world.missileHit(sx, sy, sz, v[j], v[j + 1], v[j + 2], teams[i], ty, dmgs[i]);
+          }
+          if (hit) {
+            f[i] = 0; bits[w] &= ~bit; this.activeCount--;
+            if (heavy) world.rockImpact(nx, ny, nz, v[j], v[j + 2], teams[i], ty);
+            if (PROJ[ty].ignite && world.fire && rand() < PROJ[ty].ignite) world.fire.ignite(nx, nz, 3.5);
+            continue;
+          }
+        }
+        p[j] = nx; p[j + 1] = ny; p[j + 2] = nz;
+        if (ny <= gy || ny < WL && bursts(ty)) {
+          p[j + 1] = Math.max(gy, Math.min(ny, WL)) + 0.05;
+          if (bursts(ty)) {
+            world.rockImpact(nx, gy, nz, v[j], v[j + 2], teams[i], ty);
+            if (ty === P_POT) { f[i] = 0; bits[w] &= ~bit; this.activeCount--; continue; }
+            f[i] = 2; age[i] = STUCK_LIFE - 20; v[j] = 0; v[j + 1] = 1; v[j + 2] = 0;
+            continue;
+          }
+          if (!PROJ[ty].stick || gy < WL - 0.3) {
+            f[i] = 0; bits[w] &= ~bit; this.activeCount--;
+            if (world.fx && gy < WL) world.fx.splash(nx, WL, nz, 3);
+            continue;
+          }
+          if (PROJ[ty].ignite && world.fire && rand() < PROJ[ty].ignite) world.fire.ignite(nx, nz, 3.5);
+          f[i] = 2; age[i] = 0;
+          // cosmeticRand: this gate only decides whether a dust puff is drawn;
+          // it never touches simulation state, so it stays off the seeded PRNG
+          if (world.fx && cosmeticRand() < 0.3) world.fx.dust(nx, gy + 0.1, nz, 0.4);
+        }
       }
     }
     this.flying = flying;
   }
   emit(pools, visible) {
-    const p = this.p, v = this.v, f = this.flag;
-    for (let i = 0; i < CAP; i++) {
-      if (f[i] === 0) continue;
-      const j = i * 3;
-      const x = p[j], y = p[j + 1], z = p[j + 2];
-      if (!visible(x, y, z, 2)) continue;
-      const P = PROJ[this.type[i]];
-      if (this.type[i] === P_STONE || bursts(this.type[i])) {
-        const r = P.w * 0.5;
-        pools.box.seg(x, y - r, z, x, y + r, z, 1, 0, 0, P.w, P.w, P.col);
-        continue;
+    if (this.activeCount === 0) return;
+    const p = this.p, v = this.v, f = this.flag, types = this.type, bits = this.activeBits, box = pools.box;
+    for (let w = 0, wlen = bits.length; w < wlen; w++) {
+      let mask = bits[w];
+      if (mask === 0) continue;
+      const base = w << 5;
+      while (mask !== 0) {
+        const bit = mask & -mask;
+        const i = base + 31 - Math.clz32(bit);
+        mask ^= bit;
+        const j = i * 3;
+        const x = p[j], y = p[j + 1], z = p[j + 2];
+        if (!visible(x, y, z, 2)) continue;
+        const ty = types[i], P = PROJ[ty];
+        if (ty === P_STONE || bursts(ty)) {
+          const r = P.w * 0.5;
+          box.seg(x, y - r, z, x, y + r, z, 1, 0, 0, P.w, P.w, P.col);
+          continue;
+        }
+        let dx = v[j], dy = v[j + 1], dz = v[j + 2];
+        const invL = 1 / (Math.sqrt(dx * dx + dy * dy + dz * dz) || 1);
+        dx *= invL; dy *= invL; dz *= invL;
+        const len = P.len;
+        const bury = f[i] === 2 ? len * 0.3 : 0;
+        const back = len - bury;
+        box.seg(x - dx * back, y - dy * back, z - dz * back,
+          x + dx * bury, y + dy * bury, z + dz * bury, 0, 1, 0, P.w, P.w, P.col);
       }
-      let dx = v[j], dy = v[j + 1], dz = v[j + 2];
-      const l = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-      dx /= l; dy /= l; dz /= l;
-      const len = P.len;
-      const bury = f[i] === 2 ? len * 0.3 : 0;
-      pools.box.seg(x - dx * (len - bury), y - dy * (len - bury), z - dz * (len - bury),
-        x + dx * bury, y + dy * bury, z + dz * bury, 0, 1, 0, P.w, P.w, P.col);
     }
   }
 }

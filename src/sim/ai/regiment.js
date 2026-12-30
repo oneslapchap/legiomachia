@@ -20,24 +20,24 @@ function applyPath(reg, nav, cls, p) {
   reg.setPath(p || [{ x: reg.ax, z: reg.az }]);
 }
 export function updateRegiment(w, reg, dt) {
-  let n = 0, sx = 0, sz = 0, eng = 0, mor = 0, sta = 0, flee = 0, fx = 0, fz = 0, fn = 0;
-  for (const a of reg.agents) {
-    if (!isActive(a) && a.state !== S_DOWN) continue;
+  let n = 0, sx = 0, sz = 0, eng = 0, mor = 0, sta = 0, flee = 0, fx = 0, fz = 0, fn = 0, vet = 0;
+  const agents = reg.agents;
+  for (let i = 0, len = agents.length; i < len; i++) {
+    const a = agents[i];
+    const active = isActive(a);
+    if (!active && a.state !== S_DOWN) continue;
     n++; sx += a.x; sz += a.z;
     mor += a.morale; sta += a.stamina;
     if (a.fleeing) flee++;
     if (a.target && a.tdist < 4) { eng++; fx += a.x; fz += a.z; fn++; }
+    if (active && a.stats && a.stats.trait === 'veteran') vet++;
   }
   reg.alive = n;
   const sea = reg.aboard ? reg.aboard.length : 0; // still aboard the transports
   if (n === 0) { if (!sea) { reg.order = 'dead'; reg.path = null; } return; }
   reg.cx = sx / n; reg.cz = sz / n;
   reg.engaged = eng > n * 0.12;
-  { // veteran aura: each living veteran steadies the regiment slightly
-    let v = 0;
-    for (const a of reg.agents) if (a.stats && a.stats.trait === 'veteran' && isActive(a)) v++;
-    reg.vetAura = Math.min(0.05, v * 0.004);
-  }
+  reg.vetAura = Math.min(0.05, vet * 0.004);
   reg.morale = mor / n; reg.stamina = sta / n; reg.fleeFrac = flee / n;
   reg.casualty = 1 - (n + sea) / Math.max(1, reg.initial);
 

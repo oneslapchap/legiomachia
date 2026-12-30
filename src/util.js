@@ -55,9 +55,11 @@ export function ik2(out, mi, ei, ax, ay, az, tx, ty, tz, l1, l2, hx, hy, hz) {
   const maxR = l1 + l2 - 1e-3, minR = Math.abs(l1 - l2) + 1e-3;
   if (dist > maxR) dist = maxR;
   if (dist < minR) dist = minR;
-  const cosA = (l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist);
+  const l1sq = l1 * l1;
+  const cosA = (l1sq + dist * dist - l2 * l2) / (2 * l1 * dist);
   const along = l1 * cosA;
-  const h = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+  const rem = l1sq - along * along;
+  const h = rem > 0 ? Math.sqrt(rem) : 0;
   // bend direction: hint projected perpendicular to the limb axis
   const hd = hx * dx + hy * dy + hz * dz;
   let bx = hx - dx * hd, by = hy - dy * hd, bz = hz - dz * hd;
@@ -75,8 +77,20 @@ export function ik2(out, mi, ei, ax, ay, az, tx, ty, tz, l1, l2, hx, hy, hz) {
 }
 // local joint coordinates (n joints) -> world space through basis B
 export function toWorld(out, Lc, n, B) {
-  const { ox, oy, oz, rx, ry, rz, ux, uy, uz, fx, fy, fz } = B;
-  for (let i = 0; i < n * 3; i += 3) {
+  const ox = B.ox, oy = B.oy, oz = B.oz;
+  const rx = B.rx, rz = B.rz, fx = B.fx, fz = B.fz;
+  const n3 = n * 3;
+  if (B.uy === 1 && B.ry === 0 && B.fy === 0 && B.ux === 0 && B.uz === 0) {
+    for (let i = 0; i < n3; i += 3) {
+      const x = Lc[i], y = Lc[i + 1], z = Lc[i + 2];
+      out[i] = ox + rx * x + fx * z;
+      out[i + 1] = oy + y;
+      out[i + 2] = oz + rz * x + fz * z;
+    }
+    return;
+  }
+  const ry = B.ry, ux = B.ux, uy = B.uy, uz = B.uz, fy = B.fy;
+  for (let i = 0; i < n3; i += 3) {
     const x = Lc[i], y = Lc[i + 1], z = Lc[i + 2];
     out[i] = ox + rx * x + ux * y + fx * z;
     out[i + 1] = oy + ry * x + uy * y + fy * z;

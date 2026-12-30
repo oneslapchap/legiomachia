@@ -21,21 +21,29 @@ export function updateMorale(w, a, dt, rider) {
   // standard; a buddy's death-rage overrides fear while it burns.
   const tr = a.stats ? a.stats.trait : '';
   let target = a.baseMorale + reg.aura + (reg.vetAura || 0) - (reg.casualty || 0) * 0.55 - 0.2 * (1 - a.stamina) - fear;
-  if (tr === 'brave') target += 0.08;
-  else if (tr === 'coward') target -= 0.09;
-  else if (tr === 'berserk') target += 0.14;
-  else if (tr === 'veteran') target += 0.05;
-  else if (tr === 'loyal' && reg.bearer && reg.bearer.state === S_ALIVE) target += 0.10;
-  if (a.rageT > 0) { a.rageT -= dt; target = Math.max(target, 0.85); }
-  let fleeAt = a.kind === K_DOG && a.loyalDog ? 0.02 : tr === 'coward' ? 0.20 : tr === 'brave' ? 0.06 : tr === 'berserk' ? 0.03 : 0.12;
+  let fleeAt = 0.12;
+  let isBerserk = false;
+  if (tr) {
+    if (tr === 'brave') { target += 0.08; fleeAt = 0.06; }
+    else if (tr === 'coward') { target -= 0.09; fleeAt = 0.20; }
+    else if (tr === 'berserk') { target += 0.14; fleeAt = 0.03; isBerserk = true; }
+    else if (tr === 'veteran') { target += 0.05; }
+    else if (tr === 'loyal' && reg.bearer && reg.bearer.state === S_ALIVE) { target += 0.10; }
+  }
+  if (a.kind === K_DOG && a.loyalDog) fleeAt = 0.02;
+  if (a.rageT > 0) { a.rageT -= dt; if (target < 0.85) target = 0.85; }
   if (a.kind === K_INF) {
     fleeAt += (a.traits.caution - 1) * 0.16;
-    if (a.behaviour === 'shirker') fleeAt = Math.max(fleeAt, 0.35);
-    else if (a.behaviour === 'stalwart' && a.shield !== SH_NONE && a.hp > a.maxHp * 0.15 && a.stamina > 0.12) fleeAt = Math.min(fleeAt, 0.025);
+    const bh = a.behaviour;
+    if (bh !== 'steady') {
+      if (bh === 'shirker') { if (fleeAt < 0.35) fleeAt = 0.35; }
+      else if (bh === 'stalwart' && a.shield !== SH_NONE && a.hp > a.maxHp * 0.15 && a.stamina > 0.12) { if (fleeAt > 0.025) fleeAt = 0.025; }
+    }
   }
   const rate = target > a.morale ? (a.nearEnemy ? 0.015 : 0.05) : 0.03;
-  a.morale += (target - a.morale) * Math.min(1, dt * rate * 3);
-  if (!a.fleeing && a.morale < fleeAt && w.phase === 'battle' && !(tr === 'berserk' && a.nearEnemy)) {
+  const k = dt * rate * 3;
+  a.morale += (target - a.morale) * (k < 1 ? k : 1);
+  if (!a.fleeing && a.morale < fleeAt && w.phase === 'battle' && !(isBerserk && a.nearEnemy)) {
     a.fleeing = true;
     w.setTarget(a, null);
     w.emit('flee', a);

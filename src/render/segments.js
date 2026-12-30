@@ -59,7 +59,8 @@ export class SegPool {
   // Segment from A to B. (sx,sy,sz) = side reference, w = width along side,
   // d = depth along (side x axis). col = [r,g,b].
   seg(ax, ay, az, bx, by, bz, sx, sy, sz, w, d, col) {
-    if (this.n >= this.cap) return;
+    const n = this.n;
+    if (n >= this.cap) return;
     let yx = bx - ax, yy = by - ay, yz = bz - az;
     let L = Math.sqrt(yx * yx + yy * yy + yz * yz);
     if (L < 1e-6) { yx = 0; yy = 1e-4; yz = 0; L = 1e-4; }
@@ -76,28 +77,29 @@ export class SegPool {
     }
     xx /= xl; xy /= xl; xz /= xl;
     const zx = xy * uz - xz * uy, zy = xz * ux - xx * uz, zz = xx * uy - xy * ux;
-    if (this.crownKinds) this.crownKinds[this.n] = 0;
-    const m = this.m, o = this.n * 16;
+    if (this.crownKinds) this.crownKinds[n] = 0;
+    const m = this.m, o = n * 16;
     m[o] = xx * w; m[o + 1] = xy * w; m[o + 2] = xz * w; m[o + 3] = 0;
     m[o + 4] = yx; m[o + 5] = yy; m[o + 6] = yz; m[o + 7] = 0;
     m[o + 8] = zx * d; m[o + 9] = zy * d; m[o + 10] = zz * d; m[o + 11] = 0;
     m[o + 12] = ax; m[o + 13] = ay; m[o + 14] = az; m[o + 15] = 1;
-    const c = this.c, k = this.n * 3;
+    const c = this.c, k = n * 3;
     c[k] = col[0]; c[k + 1] = col[1]; c[k + 2] = col[2];
-    this.n++;
+    this.n = n + 1;
   }
 
   // flat disc on the ground (blob shadows, selection markers)
   disc(x, y, z, rx, rz, cosA, sinA, col) {
-    if (this.n >= this.cap) return;
-    const m = this.m, o = this.n * 16;
+    const n = this.n;
+    if (n >= this.cap) return;
+    const m = this.m, o = n * 16;
     m[o] = cosA * rx; m[o + 1] = 0; m[o + 2] = -sinA * rx; m[o + 3] = 0;
     m[o + 4] = 0; m[o + 5] = 1; m[o + 6] = 0; m[o + 7] = 0;
     m[o + 8] = sinA * rz; m[o + 9] = 0; m[o + 10] = cosA * rz; m[o + 11] = 0;
     m[o + 12] = x; m[o + 13] = y; m[o + 14] = z; m[o + 15] = 1;
-    const c = this.c, k = this.n * 3;
+    const c = this.c, k = n * 3;
     c[k] = col[0]; c[k + 1] = col[1]; c[k + 2] = col[2];
-    this.n++;
+    this.n = n + 1;
   }
 
   flush() {

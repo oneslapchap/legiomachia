@@ -157,19 +157,30 @@ export class Sound {
   }
   update(dt, world, camera, ts) {
     if (!this.ctx) return;
-    // ambient bed follows how much fighting / galloping is near the camera
+    // ambient bed follows how much fighting / galloping is near the camera;
+    // the gains are smoothed, so the survey runs at ~10 Hz rather than every frame
+    this._scanT = (this._scanT || 0) - dt;
+    if (this._scanT <= 0) { this._scanT = 0.1; this.survey(world, camera); }
+    this.ambient(dt, world, ts, this._fight || 0, this._gallop || 0);
+  }
+  survey(world, camera) {
     let fight = 0, gallop = 0;
     const cx = camera.position.x, cz = camera.position.z;
     const A = world.viewAgents;
     for (let i = 0; i < A.length; i += 3) {
       const a = A[i];
       if (a.state !== 0) continue;
-      const d = Math.hypot(a.x - cx, a.z - cz) + camera.position.y * 0.5;
+      const dx = a.x - cx, dz = a.z - cz;
+      const d = Math.sqrt(dx * dx + dz * dz) + camera.position.y * 0.5;
       const w = 30 / (d + 30);
       if (a.target && a.tdist < 5) fight += w;
-      if (a.kind !== 0 && Math.hypot(a.vx, a.vz) > 4) gallop += w * 4;
-      else if (Math.hypot(a.vx, a.vz) > 3.5) gallop += w * 0.3;
+      const sp2 = a.vx * a.vx + a.vz * a.vz;
+      if (a.kind !== 0 && sp2 > 16) gallop += w * 4;
+      else if (sp2 > 12.25) gallop += w * 0.3;
     }
+    this._fight = fight; this._gallop = gallop;
+  }
+  ambient(dt, world, ts, fight, gallop) {
     // continuous music intensity: a base for the phase, plus how much fighting
     // is in earshot, plus the smoothed casualty rate, minus a dip while the
     // player's own regiments are routing. Smoothed again here so it breathes.

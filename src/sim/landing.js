@@ -156,6 +156,7 @@ export class Landing {
     if (i >= 0) r.aboard.splice(i, 1);
     w.addAgent(a);
     a.slot = r.agents.length;
+    a.ord = r.agents.length;
     r.agents.push(a);
     if (r.slotMap) r.slotMap[a.slot] = a;
     if (r.alive === 0) { r.cx = a.x; r.cz = a.z; r.order = 'hold'; }

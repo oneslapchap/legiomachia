@@ -95,9 +95,12 @@ export class SpatialGrid {
   }
   // AI callers consume enemies only. Outside that phase World keeps the
   // historical shared-buffer contents, including nested collision queries.
+  // Armies larger than the shared buffer still use this path: local melee
+  // queries return far fewer than 16K bodies, and falling back to the mixed
+  // query made XXL targeting scan every nearby ally.
   queryEnemies(x, z, radius, team) {
-    if (this.length > this.queryItems.length) return this.query(x, z, radius);
-    const { cellStart: starts, cellCount: counts, cellItems: items, queryItems: out, size } = this;
+    const starts = this.cellStart, counts = this.cellCount, items = this.cellItems, out = this.queryItems;
+    const teams = this.team, size = this.size, cap = out.length;
     const x0 = cellAt(this, x - radius), x1 = cellAt(this, x + radius), z0 = cellAt(this, z - radius), z1 = cellAt(this, z + radius);
     const min = team === 0 ? this.rowMin1 : team === 1 ? this.rowMin0 : null;
     const max = team === 0 ? this.rowMax1 : this.rowMax0, enemies = ~(1 << team);
@@ -109,23 +112,24 @@ export class SpatialGrid {
         const c = row + x;
         if (!(this.cellTeams[c] & enemies)) continue;
         const end = starts[c] + counts[c];
-        for (let k = starts[c]; k < end; k++) {
+        for (let k = starts[c]; k < end && n < cap; k++) {
           const i = items[k];
-          if (this.team[i] >= 0 && this.team[i] !== team) out[n++] = i;
+          if (teams[i] >= 0 && teams[i] !== team) out[n++] = i;
         }
       }
     }
     return n;
   }
   query(x, z, radius) {
-    const { cellStart: starts, cellCount: counts, cellItems: items, queryItems: out, size } = this;
+    const starts = this.cellStart, counts = this.cellCount, items = this.cellItems, out = this.queryItems;
+    const size = this.size, cap = out.length;
     const x0 = cellAt(this, x - radius), x1 = cellAt(this, x + radius), z0 = cellAt(this, z - radius), z1 = cellAt(this, z + radius);
     let n = 0;
     for (let z = z0; z <= z1; z++) {
       const row = z * size;
       for (let x = x0; x <= x1; x++) {
         const c = row + x, end = starts[c] + counts[c];
-        for (let k = starts[c]; k < end && n < out.length; k++) out[n++] = items[k];
+        for (let k = starts[c]; k < end && n < cap; k++) out[n++] = items[k];
       }
     }
     return n;

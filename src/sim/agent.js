@@ -20,6 +20,7 @@ export class Agent {
     const T = TYPES[type];
     this.T = T; this.type = type; this.kind = T.kind;
     this.id = 0; this.idx = -1;   // id assigned by World.addAgent (see note above)
+    this.ord = 0;                // index in reg.agents; keeps nearest-enemy scan order
     this.team = team; this.reg = reg; this.slot = 0;
     this.x = 0; this.z = 0; this.y = 0; this.vx = 0; this.vz = 0; this.heading = 0;
     this.prevX = 0; this.prevZ = 0; this.prevY = 0;

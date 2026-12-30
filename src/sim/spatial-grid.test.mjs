@@ -52,5 +52,7 @@ const crowded = Array.from({ length: 17000 }, (_, i) => ({ x: 0, y: 0, z: 0, rad
 grid.build(crowded);
 assert.equal(grid.query(0, 0, 2), 16384);
 assert.equal(grid.queryItems[0], 16999); assert.equal(grid.queryItems[16383], 616);
-assert.equal(grid.queryEnemies(0, 0, 2, 0), 16384);
+// Enemy queries keep filtering even when the army itself exceeds the 16K buffer.
+assert.equal(grid.queryEnemies(0, 0, 2, 0), 8500);
+assert.equal(grid.queryItems[0], 16999); assert.equal(grid.queryItems[8499], 1);
 console.log('packed precision, enemy order and shared-buffer truncation: passed');

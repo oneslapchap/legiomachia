@@ -208,7 +208,7 @@ export class Dynamics {
         men.forEach((a, i) => {
           a.x = g.x + (i % 4 - 1.5) * 1.1; a.z = g.z + Math.floor(i / 4) * 1.1;
           a.prevX = a.x; a.prevZ = a.z; a.heading = 0;
-          w.addAgent(a); r.agents.push(a);
+          w.addAgent(a); a.ord = r.agents.length; r.agents.push(a);
         });
         r.alive = r.agents.length; r.slotMap = r.agents.slice();
         r.cx = g.x; r.cz = g.z;

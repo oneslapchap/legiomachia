@@ -394,6 +394,7 @@ export function dismount(w, a, ci, vx, vy, vz, dies) {
     n.st.scale = c.st.scale;
     w.addAgent(n);
     n.y = w.stage.floorAt(n.x, n.z);
+    n.ord = a.reg.agents.length;
     a.reg.agents.push(n);
     n.rag = new Ragdoll(n.joints, n.weapon === W_BOW ? 'l' : 'r');
     n.rag.kick(vx, vy, vz, 0, 0, 0, a.kind === K_CAV ? 0.5 : 0.2);

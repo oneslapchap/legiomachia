@@ -139,8 +139,9 @@ export class Weather {
       out[o] = x; out[o + 1] = y; out[o + 2] = z;
       out[o + 3] = x - 0.12; out[o + 4] = y + 1.1; out[o + 5] = z;
     }
-    // park unused drops
-    for (let i = n; i < DROPS; i++) { const o = i * 6; out[o + 1] = out[o + 4] = -999; }
+    this.rain.geometry.setDrawRange(0, n * 2);
+    this.rainAttr.clearUpdateRanges();
+    this.rainAttr.addUpdateRange(0, n * 6);
     this.rainAttr.needsUpdate = true;
   }
 }

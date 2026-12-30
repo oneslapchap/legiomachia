@@ -507,6 +507,46 @@ export function emitHwacha(S, a, lod) {
 const C_BORE = col(0x14110e), C_SHOT = col(0x9a948a);
 const ENGINE_MODELS = { tower: emitSiegeTower, trebuchet: emitTrebuchet, bombard: emitBombard, hwacha: emitHwacha };
 
+// ---------------------------------------------------------------- segment cache
+// A soldier whose pose is reused this frame draws exactly last emission's
+// segments shifted by how far he walked; copying them skips the per-segment basis math.
+function headCount(S) {
+  let n = 0;
+  for (let i = 3; i < S.pools.length; i++) n += S.pools[i].n;
+  return n;
+}
+function recordSegs(S, c, n0, n1, n2) {
+  const nb = S.box.n - n0, nt = S.taper.n - n1, nc = S.cyl.n - n2, tot = nb + nt + nc;
+  if (!c || c.cap < tot) {
+    const cap = Math.max(tot, 16);
+    c = { cap, m: new Float32Array(cap * 16), c: new Float32Array(cap * 3), k: new Float32Array(cap) };
+  }
+  c.nb = nb; c.nt = nt; c.nc = nc;
+  c.m.set(S.box.m.subarray(n0 * 16, S.box.n * 16), 0);
+  c.m.set(S.taper.m.subarray(n1 * 16, S.taper.n * 16), nb * 16);
+  c.m.set(S.cyl.m.subarray(n2 * 16, S.cyl.n * 16), (nb + nt) * 16);
+  c.c.set(S.box.c.subarray(n0 * 3, S.box.n * 3), 0);
+  c.c.set(S.taper.c.subarray(n1 * 3, S.taper.n * 3), nb * 3);
+  c.c.set(S.cyl.c.subarray(n2 * 3, S.cyl.n * 3), (nb + nt) * 3);
+  c.k.set(S.cyl.crownKinds.subarray(n2, S.cyl.n), 0);
+  return c;
+}
+function replayInto(p, c, from, count, dx, dy, dz) {
+  const k = Math.min(count, p.cap - p.n);
+  if (k <= 0) return;
+  const m = p.m, o = p.n * 16;
+  m.set(c.m.subarray(from * 16, (from + k) * 16), o);
+  for (let i = 0; i < k; i++) { const q = o + i * 16; m[q + 12] += dx; m[q + 13] += dy; m[q + 14] += dz; }
+  p.c.set(c.c.subarray(from * 3, (from + k) * 3), p.n * 3);
+  if (p.crownKinds) p.crownKinds.set(c.k.subarray(from - c.nb - c.nt, from - c.nb - c.nt + k), p.n);
+  p.n += k;
+}
+function replaySegs(S, c, dx, dy, dz) {
+  replayInto(S.box, c, 0, c.nb, dx, dy, dz);
+  replayInto(S.taper, c, c.nb, c.nt, dx, dy, dz);
+  replayInto(S.cyl, c, c.nb + c.nt, c.nc, dx, dy, dz);
+}
+
 // ---------------------------------------------------------------- world
 const sphere = new THREE.Sphere();
 const tmpJ = new Float32Array(18 * 3);
@@ -570,7 +610,7 @@ export class BodyRenderer {
       const lod = dist > 170 ? 2 : dist > 65 ? 1 : 0;
       const selected = selection && selection.has(a.reg);
       if (a.kind === K_INF) {
-        let j = a.joints;
+        let j = a.joints, reused = false;
         const st2 = a.st;
         if (a.state === S_ALIVE) {
           // adaptive quality: poseSkip stretches the pose-recompute interval (set by main.js)
@@ -581,7 +621,9 @@ export class BodyRenderer {
             if (lod === 2) poseHumanFar(j, st2, a.weapon, B);
             else poseHuman(j, st2, a.weapon, a.shield, SEAT_GROUND, B);
             a.poseX = a.x; a.poseY = ay; a.poseZ = a.z; a.poseValid = true;
+            a.poseGen = (a.poseGen || 0) + 1;
           } else {
+            reused = true;
             // reuse last pose, just translated
             const dx = a.x - a.poseX, dy = ay - a.poseY, dz = a.z - a.poseZ;
             if (dx || dy || dz) {
@@ -610,7 +652,24 @@ export class BodyRenderer {
             L.tunic = L.tunicBase.map(v => v * kt); L.sleeve = L.tunic;
           }
         }
-        emitHuman(S, j, a.look, a.weapon, a.shield, weaponHidden(st2, a.weapon), nocked, a.state === S_ALIVE ? lod : Math.min(lod, 1), st2, a === povAgent);
+        const hideW = weaponHidden(st2, a.weapon), elod = a.state === S_ALIVE ? lod : Math.min(lod, 1);
+        const sc = a.segCache;
+        if (reused && sc && sc.gen === a.poseGen && sc.lod === elod && sc.hideW === hideW && sc.nocked === nocked &&
+          sc.look === a.look && sc.armor === a.look.armor && sc.tunic === a.look.tunic && sc.weapon === a.weapon && sc.shield === a.shield && a !== povAgent) {
+          replaySegs(S, sc, a.poseX - sc.x, a.poseY - sc.y, a.poseZ - sc.z);
+        } else {
+          const n0 = S.box.n, n1 = S.taper.n, n2 = S.cyl.n, np = S.pools.length, nh = headCount(S);
+          emitHuman(S, j, a.look, a.weapon, a.shield, hideW, nocked, elod, st2, a === povAgent);
+          // keep what a far, posed soldier drew so the frames that reuse his pose only translate it
+          if (a.state === S_ALIVE && lod > 0 && a !== povAgent && a.weapon !== W_BANNER && !(a.look.cape && lod < 2) &&
+            S.pools.length === np && headCount(S) === nh && S.box.n < S.box.cap && S.taper.n < S.taper.cap && S.cyl.n < S.cyl.cap) {
+            a.segCache = recordSegs(S, sc, n0, n1, n2);
+            const c = a.segCache;
+            c.gen = a.poseGen; c.lod = elod; c.hideW = hideW; c.nocked = nocked;
+            c.look = a.look; c.armor = a.look.armor; c.tunic = a.look.tunic; c.weapon = a.weapon; c.shield = a.shield;
+            c.x = a.poseX; c.y = a.poseY; c.z = a.poseZ;
+          } else if (sc) sc.gen = -1;
+        }
         // ladders are drawn by the stage renderer, a man's own load here
         if (a.load && a.state === S_ALIVE) emitLoad(S, a, j, st2.action === ACT_WORK);
         if (dist < 160) {

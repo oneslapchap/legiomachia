@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { headGeometry, headMaterial } from './head-profiles.js';
 
 // Everything with a skeleton (humans, horses, elephants, chariots, arrows)
@@ -6,8 +7,15 @@ import { headGeometry, headMaterial } from './head-profiles.js';
 // with a side reference vector giving its roll. One InstancedMesh per primitive
 // shape means the whole battle costs only a handful of draw calls.
 
+// Flat Lambert shading derives normals from fragment derivatives. These
+// untextured primitives can share corners across faces and UV seams.
+function sharedCorners(geo) {
+  geo.deleteAttribute('normal');
+  geo.deleteAttribute('uv');
+  return mergeVertices(geo);
+}
 function boxGeo() {
-  return new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+  return sharedCorners(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0));
 }
 function taperGeo() {
   // narrow at y=0, wide at y=1 (torso: waist -> shoulders, skirt: belt -> hem)
@@ -27,12 +35,10 @@ function taperGeo() {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
   g.setIndex(idx);
-  const ng = g.toNonIndexed();
-  ng.computeVertexNormals();
-  return ng;
+  return g;
 }
 function cylGeo(sides) {
-  return new THREE.CylinderGeometry(0.5, 0.5, 1, sides).translate(0, 0.5, 0);
+  return sharedCorners(new THREE.CylinderGeometry(0.5, 0.5, 1, sides).translate(0, 0.5, 0));
 }
 function discGeo() {
   return new THREE.CircleGeometry(0.5, 8).rotateX(-Math.PI / 2);

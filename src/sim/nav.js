@@ -27,6 +27,9 @@ export class Nav {
     this.search = 1;
     this.heapN = new Int32Array(1 << 16);
     this.heapK = new Float32Array(1 << 16);
+    // searches that ran out of budget, keyed by (start, goal, class) -> largest failed budget.
+    // A search depends only on those cells and the grid, so it fails again until the grid changes.
+    this.failed = new Map();
     if (!this.trivial) this.build();
     stage.listeners.push((x0, z0, x1, z1) => this.update(x0, z0, x1, z1));
   }
@@ -103,6 +106,7 @@ export class Nav {
       for (let cx = a % N; cx <= b % N; cx++) this.sample(cz * N + cx);
     this.computeClearance();
     this.label(0); this.label(1);
+    this.failed.clear();
     this.version++;
   }
   stepOK(c1, c2, cls) {
@@ -210,6 +214,8 @@ export class Nav {
     const s = this.nearestOpen(this.cellOf(x0, z0), cls);
     const goal = this.nearestOpen(this.cellOf(x1, z1), cls);
     if (this.compOf(s, cls) !== this.comp[cls][goal] || !this.comp[cls][goal]) return null;
+    const fkey = (s * N * N + goal) * 2 + cls;
+    if (this.failed.get(fkey) >= maxExpand) return null;
     const gx = goal % N, gz = Math.floor(goal / N);
     const id = ++this.search;
     const g = this.g, par = this.par, stamp = this.stamp, closed = this.closed;
@@ -281,7 +287,11 @@ export class Nav {
         }
       }
     }
-    if (!found) return null;
+    if (!found) {
+      if (this.failed.size >= 65536) this.failed.clear();
+      if (!(this.failed.get(fkey) >= maxExpand)) this.failed.set(fkey, maxExpand);
+      return null;
+    }
     // walk back
     const cells = [];
     for (let c = goal; c !== -1; c = par[c]) cells.push(c);
